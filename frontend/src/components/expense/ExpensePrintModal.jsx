@@ -69,7 +69,7 @@ export default function ExpensePrintModal({
     <div className="modal-backdrop" role="dialog" aria-modal="true">
       <div className="modal-panel" style={{ maxWidth: 920 }}>
         <div className="modal-header no-print">
-          <h3>Expense Voucher &amp; Print — {exp?.expense_number || ""}</h3>
+          <h3>Expense Details &amp; Voucher — {exp?.expense_number || ""}</h3>
           <div className="header-actions">
             {exp?.status === "POSTED" && Number(exp.outstanding_amount) > 0 && canPay && onRecordPayment && (
               <button
@@ -145,10 +145,16 @@ export default function ExpensePrintModal({
                     </div>
                     <div>
                       <strong>Status:</strong> {exp.status} · {exp.payment_status}
+                      {exp.approval_status === "APPROVED" ? " · APPROVED" : ""}
                     </div>
                     <div>
                       <strong>GL Journal:</strong> {exp.journal_entry_number || "Not Posted"}
                     </div>
+                    {exp.reversal_reason && (
+                      <div style={{ color: "#b91c1c" }}>
+                        <strong>Reversal Reason:</strong> {exp.reversal_reason}
+                      </div>
+                    )}
                   </div>
                 </div>
 

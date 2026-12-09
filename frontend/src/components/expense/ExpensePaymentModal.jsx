@@ -17,6 +17,11 @@ export default function ExpensePaymentModal({
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [idemKey] = useState(() =>
+    typeof crypto !== "undefined" && crypto.randomUUID
+      ? `epay-${crypto.randomUUID()}`
+      : `epay-${Date.now()}`
+  );
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -33,10 +38,6 @@ export default function ExpensePaymentModal({
 
     setSaving(true);
     try {
-      const idemKey =
-        typeof crypto !== "undefined" && crypto.randomUUID
-          ? `epay-${crypto.randomUUID()}`
-          : `epay-${Date.now()}`;
       const pay = await apiRequest("/api/expenses/payments", {
         method: "POST",
         headers: { "Idempotency-Key": idemKey },

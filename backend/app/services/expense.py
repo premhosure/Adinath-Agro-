@@ -623,6 +623,24 @@ def _record_expense_payment_internal(
             ),
         )
 
+    clean_ref = reference_number.strip() if reference_number and reference_number.strip() else None
+    if clean_ref is not None:
+        dup_ref = db.scalar(
+            select(ExpensePayment.id).where(
+                ExpensePayment.expense_id == exp.id,
+                ExpensePayment.status == "POSTED",
+                func.lower(ExpensePayment.reference_number) == clean_ref.lower(),
+            )
+        )
+        if dup_ref is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Duplicate payment reference '{clean_ref}' is already recorded "
+                    f"for expense {exp.expense_number}."
+                ),
+            )
+
     bank_acc = None
     if payment_mode != "CASH" and bank_account_id is not None:
         bank_acc = AccountingRepository.get_bank_account_for_update(db, bank_account_id)
@@ -639,7 +657,7 @@ def _record_expense_payment_internal(
         payment_date=payment_date,
         payment_mode=payment_mode,
         bank_account_id=bank_acc.id if bank_acc else None,
-        reference_number=reference_number.strip() if reference_number and reference_number.strip() else None,
+        reference_number=clean_ref,
         amount=amt,
         status="POSTED",
         notes=notes.strip() if notes and notes.strip() else None,
@@ -979,6 +997,55 @@ def update_draft_expense(
     db.commit()
     db.refresh(exp)
     return _serialize_expense(exp, include_attachment_data=True)  # type: ignore[return-value]
+
+
+def delete_draft_expense(
+    db: Session,
+    *,
+    expense_id: uuid.UUID,
+    current_user: User,
+) -> None:
+    """Allow discarding unposted draft expenses while strictly blocking posted/reversed deletion."""
+    exp = ExpenseRepository.get_expense_for_update(db, expense_id)
+    if exp is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Expense not found.")
+    if exp.status != "DRAFT":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Posted or reversed expenses cannot be deleted (status='{exp.status}'). "
+                "Use controlled reversal instead."
+            ),
+        )
+    if exp.payments:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Expenses with recorded payments cannot be deleted.",
+        )
+    if exp.reversal_of_expense_id is not None:
+        orig_exp = ExpenseRepository.get_expense_for_update(db, exp.reversal_of_expense_id)
+        if orig_exp is not None and orig_exp.reversed_by_expense_id == exp.id:
+            orig_exp.reversed_by_expense_id = None
+
+    before = {
+        "expense_number": exp.expense_number,
+        "paid_to": exp.paid_to,
+        "total_amount": str(exp.total_amount),
+    }
+    for item in list(exp.items):
+        db.delete(item)
+    db.flush()
+    db.delete(exp)
+    db.add(
+        AuditLog(
+            user_id=current_user.id,
+            action="EXPENSE_DRAFT_DELETED",
+            entity_type="expenses",
+            entity_id=expense_id,
+            before_data=before,
+        )
+    )
+    db.commit()
 
 
 def approve_expense(

@@ -797,7 +797,7 @@ def test_expenses_categories_calculations_payments_journals_immutability_and_ide
     p = posted.json()
     assert p["status"] == "POSTED"
 
-    # Duplicate post rejected 409, and posted edit rejected 409 (immutability!)
+    # Duplicate post rejected 409, posted edit rejected 409, and posted DELETE rejected 409 (immutability!)
     assert api_client.post(f"/api/expenses/{exp['id']}/post", headers=owner_headers, json={}).status_code == 409
     assert (
         api_client.patch(
@@ -806,6 +806,29 @@ def test_expenses_categories_calculations_payments_journals_immutability_and_ide
             json={"paid_to": "Silent Edit Blocked"},
         ).status_code
         == 409
+    )
+    assert (
+        api_client.delete(f"/api/expenses/{exp['id']}", headers=owner_headers).status_code == 409
+    )
+
+    # Draft creation and deletion allowed with audit logging
+    discard_draft = api_client.post(
+        "/api/expenses",
+        headers=staff_headers,
+        json={
+            "category_id": custom_cat_id,
+            "paid_to": "Disposable Vendor",
+            "description": "Mistaken draft expense",
+            "items": [{"description": "Mistake item", "quantity": "1", "unit_price": "100.00"}],
+        },
+    ).json()
+    del_draft_resp = api_client.delete(
+        f"/api/expenses/{discard_draft['id']}", headers=staff_headers
+    )
+    assert del_draft_resp.status_code == 204
+    assert (
+        api_client.get(f"/api/expenses/{discard_draft['id']}", headers=owner_headers).status_code
+        == 404
     )
 
     je = api_client.get(f"/api/accounting/journals/{p['journal_entry_id']}", headers=owner_headers).json()
@@ -870,6 +893,77 @@ def test_expenses_categories_calculations_payments_journals_immutability_and_ide
     assert paid_exp["paid_amount"] == "1251.00"
     assert paid_exp["outstanding_amount"] == "0.00"
     assert paid_exp["payment_status"] == "PAID"
+
+    # Full payment directly on a posted expense + duplicate reference rejection check + search/date/status filters
+    full_exp = api_client.post(
+        "/api/expenses",
+        headers=owner_headers,
+        json={
+            "category_id": custom_cat_id,
+            "paid_to": f"UPI Pump Agency {suffix}",
+            "description": "Generator fuel purchase",
+            "post_immediately": True,
+            "items": [{"description": "Diesel 10L", "quantity": "10", "unit_price": "95.00"}],
+        },
+    ).json()
+    assert full_exp["outstanding_amount"] == "950.00"
+    half_pay = api_client.post(
+        "/api/expenses/payments",
+        headers=owner_headers,
+        json={
+            "expense_id": full_exp["id"],
+            "payment_mode": "UPI",
+            "amount": "450.00",
+            "reference_number": f"UPI-DUP-{suffix}",
+        },
+    )
+    assert half_pay.status_code == 201, half_pay.text
+    # Reusing the same active payment reference on the same expense must be rejected (409)
+    dup_ref_resp = api_client.post(
+        "/api/expenses/payments",
+        headers=owner_headers,
+        json={
+            "expense_id": full_exp["id"],
+            "payment_mode": "UPI",
+            "amount": "500.00",
+            "reference_number": f"upi-dup-{suffix.lower()}",
+        },
+    )
+    assert dup_ref_resp.status_code == 409
+
+    # Settle exact remaining balance -> PAID & outstanding 0.00
+    full_pay_rest = api_client.post(
+        "/api/expenses/payments",
+        headers=owner_headers,
+        json={
+            "expense_id": full_exp["id"],
+            "payment_mode": "OTHER",
+            "amount": "500.00",
+            "reference_number": f"OTH-SETTLE-{suffix}",
+        },
+    )
+    assert full_pay_rest.status_code == 201, full_pay_rest.text
+    settled_full = api_client.get(f"/api/expenses/{full_exp['id']}", headers=owner_headers).json()
+    assert settled_full["payment_status"] == "PAID"
+    assert settled_full["outstanding_amount"] == "0.00"
+
+    # Search, date, category, payment_status filter, and pagination checks
+    filtered_list = api_client.get(
+        "/api/expenses",
+        headers=owner_headers,
+        params={
+            "q": f"UPI Pump Agency {suffix}",
+            "category_id": custom_cat_id,
+            "payment_status": "PAID",
+            "from_date": date.today().isoformat(),
+            "to_date": date.today().isoformat(),
+            "page": 1,
+            "page_size": 10,
+        },
+    )
+    assert filtered_list.status_code == 200
+    assert filtered_list.json()["total"] == 1
+    assert filtered_list.json()["items"][0]["id"] == full_exp["id"]
 
     # Print voucher & Dashboard live total_expenses check
     voucher = api_client.get(f"/api/expenses/{exp['id']}/print", headers=owner_headers).json()

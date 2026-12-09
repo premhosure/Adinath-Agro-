@@ -30,6 +30,7 @@ from app.services.expense import (
     create_expense,
     create_expense_category,
     create_expense_payment,
+    delete_draft_expense,
     delete_expense_category,
     get_expense,
     get_expense_print_data,
@@ -198,6 +199,15 @@ def update_draft_expense_endpoint(
     return update_draft_expense(
         db, expense_id=expense_id, payload=payload, current_user=current_user
     )
+
+
+@router.delete("/{expense_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_draft_expense_endpoint(
+    expense_id: uuid.UUID,
+    current_user: Annotated[User, Depends(require_permission("expenses", "create"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> None:
+    delete_draft_expense(db, expense_id=expense_id, current_user=current_user)
 
 
 @router.post("/{expense_id}/approve", response_model=ExpenseResponse)

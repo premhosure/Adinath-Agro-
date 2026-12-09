@@ -7,7 +7,6 @@ import {
   Eye,
   FolderCog,
   Plus,
-  Printer,
   RotateCcw,
   Search,
   Trash2,
@@ -91,6 +90,7 @@ export default function ExpensesPage() {
   const [catModalOpen, setCatModalOpen] = useState(false);
   const [editingCategory, setEditingCategory] = useState(null);
   const [postConfirmTarget, setPostConfirmTarget] = useState(null);
+  const [deleteConfirmTarget, setDeleteConfirmTarget] = useState(null);
   const [reverseTarget, setReverseTarget] = useState(null);
   const [reverseAndReplace, setReverseAndReplace] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
@@ -208,6 +208,25 @@ export default function ExpensesPage() {
     } catch (err) {
       setError(err.message || "Unable to post expense.");
       setPostConfirmTarget(null);
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function handleConfirmDeleteDraft() {
+    if (!deleteConfirmTarget) return;
+    setActionBusy(true);
+    setError("");
+    setSuccessMsg("");
+    try {
+      await apiRequest(`/api/expenses/${deleteConfirmTarget.id}`, { method: "DELETE" });
+      const deletedNo = deleteConfirmTarget.expense_number;
+      setDeleteConfirmTarget(null);
+      setSuccessMsg(`Deleted draft expense ${deletedNo}.`);
+      await loadExpenses();
+    } catch (err) {
+      setError(err.message || "Unable to delete draft expense.");
+      setDeleteConfirmTarget(null);
     } finally {
       setActionBusy(false);
     }
@@ -490,7 +509,7 @@ export default function ExpensesPage() {
                   label: "Expense No.",
                   cellClassName: "num",
                   render: (e) => (
-                    <div>
+                    <div style={{ whiteSpace: "nowrap" }}>
                       <strong>{e.expense_number}</strong>
                       <div>
                         <span
@@ -503,7 +522,12 @@ export default function ExpensesPage() {
                     </div>
                   ),
                 },
-                { key: "date", label: "Date", render: (e) => e.expense_date },
+                {
+                  key: "date",
+                  label: "Date",
+                  cellClassName: "num",
+                  render: (e) => <span style={{ whiteSpace: "nowrap" }}>{e.expense_date}</span>,
+                },
                 {
                   key: "cat",
                   label: "Category",
@@ -516,34 +540,59 @@ export default function ExpensesPage() {
                     </div>
                   ),
                 },
-                { key: "paid_to", label: "Paid To", render: (e) => e.paid_to },
                 {
-                  key: "desc",
-                  label: "Description",
+                  key: "paid_to",
+                  label: "Paid To",
                   render: (e) => (
                     <div>
-                      <div>{e.description}</div>
-                      {e.reference_number && (
-                        <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>
-                          Ref: {e.reference_number}
+                      <div style={{ fontWeight: 500 }}>{e.paid_to}</div>
+                      <div style={{ fontSize: "0.74rem", color: "var(--text-muted)" }}>
+                        {e.description}
+                        {e.reference_number ? ` · Ref: ${e.reference_number}` : ""}
+                      </div>
+                    </div>
+                  ),
+                },
+                {
+                  key: "amount",
+                  label: "Amount (₹)",
+                  headerClassName: "text-right",
+                  cellClassName: "text-right num",
+                  render: (e) => (
+                    <div>
+                      <strong>{formatPrice(e.total_amount)}</strong>
+                      {Number(e.gst_amount || 0) > 0 && (
+                        <div style={{ fontSize: "0.71rem", color: "var(--text-muted)" }}>
+                          incl. GST {formatPrice(e.gst_amount)}
                         </div>
                       )}
                     </div>
                   ),
                 },
                 {
-                  key: "total",
-                  label: "Total (₹)",
-                  headerClassName: "text-right",
-                  cellClassName: "text-right num",
-                  render: (e) => <strong>{formatPrice(e.total_amount)}</strong>,
-                },
-                {
                   key: "paid",
                   label: "Paid (₹)",
                   headerClassName: "text-right",
                   cellClassName: "text-right num",
-                  render: (e) => formatPrice(e.paid_amount),
+                  render: (e) => {
+                    const activeModes = Array.from(
+                      new Set(
+                        (e.payments || [])
+                          .filter((p) => p.status === "POSTED")
+                          .map((p) => p.payment_mode)
+                      )
+                    );
+                    return (
+                      <div>
+                        <div>{formatPrice(e.paid_amount)}</div>
+                        {activeModes.length > 0 && (
+                          <div style={{ fontSize: "0.71rem", color: "var(--text-muted)" }}>
+                            {activeModes.join(", ")}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  },
                 },
                 {
                   key: "out",
@@ -562,14 +611,21 @@ export default function ExpensesPage() {
                   ),
                 },
                 {
-                  key: "pay_status",
-                  label: "Payment Status",
+                  key: "status",
+                  label: "Status",
                   render: (e) => (
-                    <span
-                      className={`badge ${EXP_PAYMENT_BADGES[e.payment_status] || "badge-neutral"}`}
-                    >
-                      {e.payment_status}
-                    </span>
+                    <div>
+                      <span
+                        className={`badge ${EXP_PAYMENT_BADGES[e.payment_status] || "badge-neutral"}`}
+                      >
+                        {e.payment_status}
+                      </span>
+                      {e.approval_status === "APPROVED" && (
+                        <div style={{ fontSize: "0.71rem", color: "var(--text-muted)" }}>
+                          Approved
+                        </div>
+                      )}
+                    </div>
                   ),
                 },
                 {
@@ -583,20 +639,29 @@ export default function ExpensesPage() {
                         type="button"
                         className="btn btn-secondary btn-sm"
                         onClick={() => setPrintExpenseId(e.id)}
-                        title="View & Print Expense Voucher"
+                        title="View Details & Print Expense Voucher"
                       >
-                        <Eye size={13} />
-                        <Printer size={13} />
+                        <Eye size={13} /> Details
                       </button>
                       {e.status === "DRAFT" && canCreateExpense && (
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => handleOpenEditDraft(e)}
-                          title="Edit Draft Expense"
-                        >
-                          <Edit2 size={13} />
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => handleOpenEditDraft(e)}
+                            title="Edit Draft Expense"
+                          >
+                            <Edit2 size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => setDeleteConfirmTarget(e)}
+                            title="Delete Draft Expense"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </>
                       )}
                       {e.status === "DRAFT" && canPostExpense && (
                         <button
@@ -829,6 +894,20 @@ export default function ExpensesPage() {
             setSuccessMsg(`Saved expense category ${saved.name}.`);
             await loadMasterData();
           }}
+        />
+      )}
+
+      {deleteConfirmTarget && (
+        <ConfirmDialog
+          isOpen
+          title={`Delete Draft ${deleteConfirmTarget.expense_number}`}
+          message={`Discard unposted draft expense ${deleteConfirmTarget.expense_number} (${formatCurrency(
+            deleteConfirmTarget.total_amount
+          )})? Posted expenses can never be deleted.`}
+          confirmLabel="Delete Draft"
+          busy={actionBusy}
+          onCancel={() => setDeleteConfirmTarget(null)}
+          onConfirm={handleConfirmDeleteDraft}
         />
       )}
 
