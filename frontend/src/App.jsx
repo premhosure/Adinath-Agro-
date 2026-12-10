@@ -3,6 +3,7 @@ import AppLayout from "./components/AppLayout";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import BillingPage from "./pages/BillingPage";
 import BusinessInsightsPage from "./pages/BusinessInsightsPage";
+import CustomerStatementPage from "./pages/CustomerStatementPage";
 import DashboardPage from "./pages/DashboardPage";
 import ExpensesPage from "./pages/ExpensesPage";
 import InventoryPage from "./pages/InventoryPage";
@@ -10,6 +11,7 @@ import LoginPage from "./pages/LoginPage";
 import PurchasePage from "./pages/PurchasePage";
 import ReportsPage from "./pages/ReportsPage";
 import SettingsPage from "./pages/SettingsPage";
+import SupplierStatementPage from "./pages/SupplierStatementPage";
 
 function ProtectedRoute({ children }) {
   const { isAuthenticated, loading } = useAuth();
@@ -46,6 +48,8 @@ export default function App() {
             <Route path="/expenses" element={<ExpensesPage />} />
             <Route path="/insights" element={<BusinessInsightsPage />} />
             <Route path="/reports" element={<ReportsPage />} />
+            <Route path="/reports/customer-ledger/:customerId" element={<CustomerStatementPage />} />
+            <Route path="/reports/supplier-ledger/:supplierId" element={<SupplierStatementPage />} />
             <Route path="/settings" element={<SettingsPage />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />

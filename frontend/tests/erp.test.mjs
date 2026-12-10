@@ -13,6 +13,12 @@ import {
   formatQuantity,
 } from "../src/utils/formatters.js";
 import { buildVisiblePages } from "../src/utils/pagination.js";
+import {
+  buildLedgerOverviewQueryParams,
+  buildStatementQueryParams,
+  formatSignedBalance,
+  getAgeingBadgeClass,
+} from "../src/utils/ledgerHelpers.js";
 
 test("formatCurrency, formatPrice, and formatQuantity format INR values safely", () => {
   assert.equal(formatPrice(1234.5), "1,234.50");
@@ -133,4 +139,37 @@ test("computeSalesReturnPreview and computeExpensePreview compute tax, discounts
   assert.equal(expPrev.itcEligibleGst, 162);
   assert.equal(expPrev.nonItcGst, 9);
   assert.equal(expPrev.totalAmount, 1251);
+});
+
+test("ledgerHelpers format signed DR/CR balances, ageing badges, and FY/date query params", () => {
+  assert.match(formatSignedBalance(1900, "DR"), /1,900\.00 DR$/);
+  assert.match(formatSignedBalance(3976, "CR"), /3,976\.00 CR$/);
+  assert.match(formatSignedBalance(0, "NIL"), /0\.00$/);
+
+  assert.equal(getAgeingBadgeClass("CURRENT"), "badge-info");
+  assert.equal(getAgeingBadgeClass("DAYS_1_30"), "badge-warn");
+  assert.equal(getAgeingBadgeClass("DAYS_90_PLUS"), "badge-danger");
+
+  const fys = [{ id: "fy-uuid-1", code: "2026-27", label: "FY 2026-27" }];
+  assert.deepEqual(
+    buildLedgerOverviewQueryParams({ fySelection: "fy-uuid-1", availableFys: fys, balanceFilter: "overdue" }),
+    {
+      search: undefined,
+      category: undefined,
+      status_filter: "all",
+      balance_filter: "overdue",
+      sort_by: "net_balance",
+      sort_dir: "desc",
+      fiscal_year_id: "fy-uuid-1",
+    }
+  );
+  assert.deepEqual(
+    buildStatementQueryParams({ fromDate: "2026-05-01", toDate: "2026-05-31", includeReversed: true }),
+    {
+      transaction_type: undefined,
+      include_reversed: true,
+      from_date: "2026-05-01",
+      to_date: "2026-05-31",
+    }
+  );
 });

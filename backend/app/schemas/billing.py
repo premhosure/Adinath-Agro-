@@ -314,6 +314,7 @@ class SalesInvoiceResponse(BaseModel):
     outstanding_amount: Decimal
     amount_in_words: str
     override_credit_limit: bool
+    journal_entry_id: uuid.UUID | None = None
     reversal_of_invoice_id: uuid.UUID | None
     reversed_by_invoice_id: uuid.UUID | None
     reversal_reason: str | None
@@ -431,6 +432,7 @@ class SplitPaymentCreate(BaseModel):
 
 
 class CustomerReceiptAllocateRequest(BaseModel):
+    allocation_date: date | None = None
     allocations: list[ReceiptAllocationInput] = Field(min_length=1)
 
 

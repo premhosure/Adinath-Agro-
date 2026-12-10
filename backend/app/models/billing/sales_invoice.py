@@ -163,6 +163,11 @@ class SalesInvoice(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     override_credit_limit: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
+    journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("journal_entries.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     reversal_of_invoice_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
@@ -194,6 +199,7 @@ class SalesInvoice(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
     customer = relationship("Customer", lazy="joined")
+    journal_entry = relationship("JournalEntry", lazy="joined")
     items = relationship(
         "SalesInvoiceItem",
         back_populates="invoice",

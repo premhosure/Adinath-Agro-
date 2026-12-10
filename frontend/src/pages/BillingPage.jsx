@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   AlertCircle,
   Banknote,
   CheckCircle2,
   Edit2,
   Eye,
+  FileText,
   History,
   Loader2,
   PackageCheck,
@@ -27,6 +29,7 @@ import ReceiptPaymentModal from "../components/billing/ReceiptPaymentModal";
 import RefundSettlementModal from "../components/billing/RefundSettlementModal";
 import SalesReturnDetailModal from "../components/billing/SalesReturnDetailModal";
 import SalesReturnModal from "../components/billing/SalesReturnModal";
+import CustomerLedgerPanel from "../components/ledgers/CustomerLedgerPanel";
 import { useAuth } from "../context/AuthContext";
 import { computeInvoicePreview, determineSupplyType } from "../utils/billingCalc";
 import { formatCurrency, formatPrice, formatQuantity } from "../utils/formatters";
@@ -58,6 +61,7 @@ const REFUND_STATUS_BADGES = {
 };
 
 export default function BillingPage() {
+  const navigate = useNavigate();
   const { user } = useAuth();
   const hasPerm = useCallback(
     (perm) => {
@@ -729,6 +733,13 @@ export default function BillingPage() {
         >
           Receipts &amp; Advances ({recTotal})
         </button>
+        <button
+          type="button"
+          className={`tab-btn${tab === "customer_ledger" ? " active" : ""}`}
+          onClick={() => setTab("customer_ledger")}
+        >
+          Customer Ledger
+        </button>
       </div>
 
       {error && (
@@ -759,6 +770,14 @@ export default function BillingPage() {
                       onClick={() => setHistoryCustomerId(selectedCustomer.id)}
                     >
                       <History size={13} /> History
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => navigate(`/reports/customer-ledger/${c.id}`)}
+                      title="Open Customer Account Statement"
+                    >
+                      <FileText size={13} /> Statement
                     </button>
                   </div>
                 )}
@@ -1879,6 +1898,14 @@ export default function BillingPage() {
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
+                      onClick={() => navigate(`/reports/customer-ledger/${c.id}`)}
+                      title="Open Customer Account Statement"
+                    >
+                      <FileText size={13} /> Statement
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
                       onClick={() => {
                         setEditingCustomer(c);
                         setCustomerModalOpen(true);
@@ -1900,6 +1927,8 @@ export default function BillingPage() {
           />
         </div>
       )}
+
+      {tab === "customer_ledger" && <CustomerLedgerPanel />}
 
       {tab === "receipts" && (
         <div className="card">

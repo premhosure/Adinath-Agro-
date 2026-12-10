@@ -455,6 +455,344 @@ def post_advance_allocation_journal(
     )
 
 
+def post_sales_invoice_journal(
+    db: Session,
+    *,
+    invoice_id: uuid.UUID,
+    invoice_number: str,
+    invoice_date: date,
+    customer_name: str,
+    taxable_after_discount: Decimal,
+    round_off_amount: Decimal,
+    cgst_total: Decimal,
+    sgst_total: Decimal,
+    igst_total: Decimal,
+    grand_total: Decimal,
+    user_id: uuid.UUID,
+) -> JournalEntry | None:
+    """Debit Accounts Receivable (1100); Credit Sales Revenue (4100) and Output GST (2310/2320/2330)."""
+    total = _q2(grand_total)
+    if total <= _ZERO:
+        return None
+
+    accs = _require_accounts_by_code(db, ["1100", "4100", "2310", "2320", "2330"])
+    lines: list[JournalLineInput] = [
+        JournalLineInput(
+            account_id=accs["1100"].id,
+            description=f"Receivable on {invoice_number} ({customer_name})",
+            debit_amount=total,
+        )
+    ]
+    rev_net = _q2(taxable_after_discount + round_off_amount)
+    if rev_net > _ZERO:
+        lines.append(
+            JournalLineInput(
+                account_id=accs["4100"].id,
+                description=f"Sales revenue on {invoice_number}",
+                credit_amount=rev_net,
+            )
+        )
+    elif rev_net < _ZERO:
+        lines.append(
+            JournalLineInput(
+                account_id=accs["4100"].id,
+                description=f"Sales rounding adjustment on {invoice_number}",
+                debit_amount=abs(rev_net),
+            )
+        )
+    if _q2(cgst_total) > _ZERO:
+        lines.append(
+            JournalLineInput(
+                account_id=accs["2310"].id,
+                description=f"Output CGST on {invoice_number}",
+                credit_amount=_q2(cgst_total),
+            )
+        )
+    if _q2(sgst_total) > _ZERO:
+        lines.append(
+            JournalLineInput(
+                account_id=accs["2320"].id,
+                description=f"Output SGST on {invoice_number}",
+                credit_amount=_q2(sgst_total),
+            )
+        )
+    if _q2(igst_total) > _ZERO:
+        lines.append(
+            JournalLineInput(
+                account_id=accs["2330"].id,
+                description=f"Output IGST on {invoice_number}",
+                credit_amount=_q2(igst_total),
+            )
+        )
+
+    return create_journal_internal(
+        db,
+        entry_date=invoice_date,
+        description=f"Sales Invoice {invoice_number} ({customer_name})",
+        source_type="SALES_INVOICE",
+        source_id=invoice_id,
+        reference_number=invoice_number,
+        lines=lines,
+        user_id=user_id,
+        post_immediately=True,
+    )
+
+
+def post_supplier_bill_journal(
+    db: Session,
+    *,
+    bill_id: uuid.UUID,
+    bill_number: str,
+    bill_date: date,
+    supplier_name: str,
+    grni_cleared_amount: Decimal,
+    subtotal_taxable: Decimal,
+    round_off_amount: Decimal,
+    cgst_total: Decimal,
+    sgst_total: Decimal,
+    igst_total: Decimal,
+    is_itc_eligible: bool,
+    grand_total: Decimal,
+    user_id: uuid.UUID,
+) -> JournalEntry | None:
+    """Debit GRNI (2150), Input GST (1310/1320/1330), & variance (5100); Credit Accounts Payable (2100)."""
+    total = _q2(grand_total)
+    if total <= _ZERO:
+        return None
+
+    accs = _require_accounts_by_code(db, ["2150", "1310", "1320", "1330", "5100", "2100"])
+    lines: list[JournalLineInput] = []
+    grni = _q2(grni_cleared_amount)
+    if grni > _ZERO:
+        lines.append(
+            JournalLineInput(
+                account_id=accs["2150"].id,
+                description=f"Clear GRNI accrual on {bill_number} ({supplier_name})",
+                debit_amount=grni,
+            )
+        )
+
+    cgst = _q2(cgst_total)
+    sgst = _q2(sgst_total)
+    igst = _q2(igst_total)
+    ineligible_gst = _ZERO
+    if is_itc_eligible:
+        if cgst > _ZERO:
+            lines.append(JournalLineInput(account_id=accs["1310"].id, description=f"Input CGST ITC ({bill_number})", debit_amount=cgst))
+        if sgst > _ZERO:
+            lines.append(JournalLineInput(account_id=accs["1320"].id, description=f"Input SGST ITC ({bill_number})", debit_amount=sgst))
+        if igst > _ZERO:
+            lines.append(JournalLineInput(account_id=accs["1330"].id, description=f"Input IGST ITC ({bill_number})", debit_amount=igst))
+    else:
+        ineligible_gst = _q2(cgst + sgst + igst)
+
+    variance = _q2(_q2(subtotal_taxable + round_off_amount + ineligible_gst) - grni)
+    if variance > _ZERO:
+        lines.append(
+            JournalLineInput(
+                account_id=accs["5100"].id,
+                description=f"Bill charge / rate variance on {bill_number}",
+                debit_amount=variance,
+            )
+        )
+    elif variance < _ZERO:
+        lines.append(
+            JournalLineInput(
+                account_id=accs["5100"].id,
+                description=f"Bill discount / favorable variance on {bill_number}",
+                credit_amount=abs(variance),
+            )
+        )
+
+    lines.append(
+        JournalLineInput(
+            account_id=accs["2100"].id,
+            description=f"Accounts Payable for {bill_number} ({supplier_name})",
+            credit_amount=total,
+        )
+    )
+
+    return create_journal_internal(
+        db,
+        entry_date=bill_date,
+        description=f"Supplier Bill {bill_number} ({supplier_name})",
+        source_type="SUPPLIER_BILL",
+        source_id=bill_id,
+        reference_number=bill_number,
+        lines=lines,
+        user_id=user_id,
+        post_immediately=True,
+    )
+
+
+def post_supplier_payment_journal(
+    db: Session,
+    *,
+    payment_id: uuid.UUID,
+    payment_number: str,
+    payment_date: date,
+    payment_mode: str,
+    total_amount: Decimal,
+    allocated_amount: Decimal,
+    unallocated_amount: Decimal,
+    supplier_name: str,
+    bank_gl_account_id: uuid.UUID | None,
+    user_id: uuid.UUID,
+) -> JournalEntry | None:
+    """Debit Accounts Payable (2100) and Supplier Advances (1150); Credit Cash (1010) / Bank (1020)."""
+    total = _q2(total_amount)
+    alloc = _q2(allocated_amount)
+    unalloc = _q2(unallocated_amount)
+    if total <= _ZERO:
+        return None
+
+    accs = _require_accounts_by_code(db, ["2100", "1150", "1010", "1020"])
+    credit_acc_id = accs["1010"].id if payment_mode == "CASH" else (bank_gl_account_id or accs["1020"].id)
+
+    lines: list[JournalLineInput] = []
+    if alloc > _ZERO:
+        lines.append(
+            JournalLineInput(
+                account_id=accs["2100"].id,
+                description=f"Supplier payable settled via {payment_number} ({supplier_name})",
+                debit_amount=alloc,
+            )
+        )
+    if unalloc > _ZERO:
+        lines.append(
+            JournalLineInput(
+                account_id=accs["1150"].id,
+                description=f"Supplier advance paid via {payment_number} ({supplier_name})",
+                debit_amount=unalloc,
+            )
+        )
+    lines.append(
+        JournalLineInput(
+            account_id=credit_acc_id,
+            description=f"{payment_mode} payment {payment_number} to {supplier_name}",
+            credit_amount=total,
+        )
+    )
+
+    return create_journal_internal(
+        db,
+        entry_date=payment_date,
+        description=f"Supplier Payment {payment_number} ({supplier_name})",
+        source_type="SUPPLIER_PAYMENT",
+        source_id=payment_id,
+        reference_number=payment_number,
+        lines=lines,
+        user_id=user_id,
+        post_immediately=True,
+    )
+
+
+def post_supplier_advance_allocation_journal(
+    db: Session,
+    *,
+    allocation_id: uuid.UUID,
+    payment_number: str,
+    bill_number: str,
+    entry_date: date,
+    allocated_amount: Decimal,
+    supplier_name: str,
+    user_id: uuid.UUID,
+) -> JournalEntry | None:
+    """Debit Accounts Payable (2100); Credit Supplier Advances (1150) when applying a supplier advance."""
+    amount = _q2(allocated_amount)
+    if amount <= _ZERO:
+        return None
+
+    accs = _require_accounts_by_code(db, ["2100", "1150"])
+    return create_journal_internal(
+        db,
+        entry_date=entry_date,
+        description=f"Applied supplier advance {payment_number} to {bill_number} ({supplier_name})",
+        source_type="SUPPLIER_ADVANCE_ALLOCATION",
+        source_id=allocation_id,
+        reference_number=f"{payment_number}->{bill_number}",
+        lines=[
+            JournalLineInput(
+                account_id=accs["2100"].id,
+                description=f"Settle {bill_number} with advance {payment_number}",
+                debit_amount=amount,
+            ),
+            JournalLineInput(
+                account_id=accs["1150"].id,
+                description=f"Advance applied from {payment_number}",
+                credit_amount=amount,
+            ),
+        ],
+        user_id=user_id,
+        post_immediately=True,
+    )
+
+
+def post_purchase_return_journal(
+    db: Session,
+    *,
+    purchase_return_id: uuid.UUID,
+    return_number: str,
+    debit_note_number: str,
+    return_date: date,
+    applied_to_bill_amount: Decimal,
+    grni_reduced_amount: Decimal,
+    advance_credit_amount: Decimal,
+    inventory_reduced_value: Decimal,
+    cgst_total: Decimal,
+    sgst_total: Decimal,
+    igst_total: Decimal,
+    supplier_name: str,
+    user_id: uuid.UUID,
+) -> JournalEntry | None:
+    """Debit AP/GRNI/Advances; Credit Inventory (1200) & Input GST ITC (1310/1320/1330), balancing variance to 5100."""
+    tot_dr_target = _q2(applied_to_bill_amount + grni_reduced_amount + advance_credit_amount)
+    inv_val = _q2(inventory_reduced_value)
+    cgst = _q2(cgst_total)
+    sgst = _q2(sgst_total)
+    igst = _q2(igst_total)
+    tot_cr_excl_var = _q2(inv_val + cgst + sgst + igst)
+    if tot_dr_target <= _ZERO and tot_cr_excl_var <= _ZERO:
+        return None
+
+    accs = _require_accounts_by_code(db, ["2100", "2150", "1150", "1200", "1310", "1320", "1330", "5100"])
+    lines: list[JournalLineInput] = []
+
+    if _q2(applied_to_bill_amount) > _ZERO:
+        lines.append(JournalLineInput(account_id=accs["2100"].id, description=f"Payable reduced by {debit_note_number}", debit_amount=_q2(applied_to_bill_amount)))
+    if _q2(grni_reduced_amount) > _ZERO:
+        lines.append(JournalLineInput(account_id=accs["2150"].id, description=f"GRNI reduced by {debit_note_number}", debit_amount=_q2(grni_reduced_amount)))
+    if _q2(advance_credit_amount) > _ZERO:
+        lines.append(JournalLineInput(account_id=accs["1150"].id, description=f"Recoverable debit credit from {debit_note_number}", debit_amount=_q2(advance_credit_amount)))
+
+    if inv_val > _ZERO:
+        lines.append(JournalLineInput(account_id=accs["1200"].id, description=f"Inventory returned on {debit_note_number}", credit_amount=inv_val))
+    if cgst > _ZERO:
+        lines.append(JournalLineInput(account_id=accs["1310"].id, description=f"Input CGST reversed on {debit_note_number}", credit_amount=cgst))
+    if sgst > _ZERO:
+        lines.append(JournalLineInput(account_id=accs["1320"].id, description=f"Input SGST reversed on {debit_note_number}", credit_amount=sgst))
+    if igst > _ZERO:
+        lines.append(JournalLineInput(account_id=accs["1330"].id, description=f"Input IGST reversed on {debit_note_number}", credit_amount=igst))
+
+    variance = _q2(tot_cr_excl_var - tot_dr_target)
+    if variance > _ZERO:
+        lines.append(JournalLineInput(account_id=accs["5100"].id, description=f"Purchase return cost variance ({debit_note_number})", debit_amount=variance))
+    elif variance < _ZERO:
+        lines.append(JournalLineInput(account_id=accs["5100"].id, description=f"Purchase return credit variance ({debit_note_number})", credit_amount=abs(variance)))
+
+    return create_journal_internal(
+        db,
+        entry_date=return_date,
+        description=f"Purchase Return & Debit Note {debit_note_number} ({supplier_name})",
+        source_type="PURCHASE_RETURN",
+        source_id=purchase_return_id,
+        reference_number=debit_note_number or return_number,
+        lines=lines,
+        user_id=user_id,
+        post_immediately=True,
+    )
+
+
 def _require_accounts_by_code(db: Session, codes: list[str]) -> dict[str, Account]:
     """Fetch required system ledger accounts or raise a descriptive 500 error."""
     found = {
@@ -1075,14 +1413,15 @@ def delete_draft_journal(
     db.commit()
 
 
-def reverse_posted_journal(
+def reverse_journal_internal(
     db: Session,
     *,
     entry_id: uuid.UUID,
-    payload: JournalReverseRequest,
-    current_user: User,
-) -> JournalEntryResponse:
-    """Reverse an immutable POSTED journal entry with an offsetting REVERSAL entry."""
+    reversal_date: date | None,
+    reason: str,
+    user_id: uuid.UUID,
+) -> JournalEntry:
+    """Create a symmetric REVERSAL journal entry and mark an immutable POSTED entry as REVERSED."""
     entry = AccountingRepository.get_journal_for_update(db, entry_id)
     if entry is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Journal entry not found.")
@@ -1106,16 +1445,16 @@ def reverse_posted_journal(
         )
         for line in entry.lines
     ]
-    rev_date = payload.reversal_date or date.today()
+    rev_date = reversal_date or date.today()
     reversal = create_journal_internal(
         db,
         entry_date=rev_date,
-        description=f"Reversal of {entry.entry_number}: {payload.reason.strip()}",
+        description=f"Reversal of {entry.entry_number}: {reason.strip()}",
         source_type="REVERSAL",
         source_id=entry.id,
         reference_number=entry.entry_number,
         lines=rev_lines,
-        user_id=current_user.id,
+        user_id=user_id,
         post_immediately=True,
         reversal_of_entry_id=entry.id,
     )
@@ -1123,16 +1462,34 @@ def reverse_posted_journal(
     entry.reversed_by_entry_id = reversal.id
     db.add(
         AuditLog(
-            user_id=current_user.id,
+            user_id=user_id,
             action="JOURNAL_REVERSED",
             entity_type="journal_entries",
             entity_id=entry.id,
             after_data={
                 "entry_number": entry.entry_number,
                 "reversal_entry_number": reversal.entry_number,
-                "reason": payload.reason.strip(),
+                "reason": reason.strip(),
             },
         )
+    )
+    return reversal
+
+
+def reverse_posted_journal(
+    db: Session,
+    *,
+    entry_id: uuid.UUID,
+    payload: JournalReverseRequest,
+    current_user: User,
+) -> JournalEntryResponse:
+    """Reverse an immutable POSTED journal entry with an offsetting REVERSAL entry."""
+    reversal = reverse_journal_internal(
+        db,
+        entry_id=entry_id,
+        reversal_date=payload.reversal_date,
+        reason=payload.reason,
+        user_id=current_user.id,
     )
     db.commit()
     db.refresh(reversal)

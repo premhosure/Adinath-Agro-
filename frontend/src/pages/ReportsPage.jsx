@@ -1,11 +1,25 @@
 import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { AlertCircle, RefreshCw } from "lucide-react";
 import { apiRequest } from "../api/client";
 import DataTable from "../components/DataTable";
+import CustomerLedgerPanel from "../components/ledgers/CustomerLedgerPanel";
+import SupplierLedgerPanel from "../components/ledgers/SupplierLedgerPanel";
 import { formatPrice, formatQuantity } from "../utils/formatters";
 
 export default function ReportsPage() {
-  const [tab, setTab] = useState("trial_balance");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = searchParams.get("tab");
+  const validTabs = new Set([
+    "trial_balance",
+    "inventory_val",
+    "grn_register",
+    "customer_ledger",
+    "supplier_ledger",
+  ]);
+  const [tab, setTab] = useState(
+    validTabs.has(initialTab) ? initialTab : "trial_balance"
+  );
   const [accounts, setAccounts] = useState([]);
   const [products, setProducts] = useState([]);
   const [grns, setGrns] = useState([]);
@@ -35,6 +49,18 @@ export default function ReportsPage() {
     loadReports();
   }, [loadReports]);
 
+  useEffect(() => {
+    const qp = searchParams.get("tab");
+    if (qp && validTabs.has(qp)) {
+      setTab(qp);
+    }
+  }, [searchParams]);
+
+  const handleSelectTab = (nextTab) => {
+    setTab(nextTab);
+    setSearchParams(nextTab === "trial_balance" ? {} : { tab: nextTab }, { replace: true });
+  };
+
   return (
     <>
       <div className="page-header-row">
@@ -42,7 +68,7 @@ export default function ReportsPage() {
           <h1 className="page-title">Reports</h1>
           <div className="page-breadcrumb">Adinath Agro Service / Reports</div>
           <p className="page-subtitle">
-            Live PostgreSQL financial trial balance, inventory WAC valuation, and purchase receipt registers
+            Live PostgreSQL financial trial balance, customer &amp; supplier ledgers, inventory WAC valuation, and receipt registers
           </p>
         </div>
 
@@ -55,21 +81,35 @@ export default function ReportsPage() {
         <button
           type="button"
           className={`tab-btn${tab === "trial_balance" ? " active" : ""}`}
-          onClick={() => setTab("trial_balance")}
+          onClick={() => handleSelectTab("trial_balance")}
         >
           Trial Balance
         </button>
         <button
           type="button"
+          className={`tab-btn${tab === "customer_ledger" ? " active" : ""}`}
+          onClick={() => handleSelectTab("customer_ledger")}
+        >
+          Customer Ledger
+        </button>
+        <button
+          type="button"
+          className={`tab-btn${tab === "supplier_ledger" ? " active" : ""}`}
+          onClick={() => handleSelectTab("supplier_ledger")}
+        >
+          Supplier Ledger
+        </button>
+        <button
+          type="button"
           className={`tab-btn${tab === "inventory_val" ? " active" : ""}`}
-          onClick={() => setTab("inventory_val")}
+          onClick={() => handleSelectTab("inventory_val")}
         >
           Inventory Valuation
         </button>
         <button
           type="button"
           className={`tab-btn${tab === "grn_register" ? " active" : ""}`}
-          onClick={() => setTab("grn_register")}
+          onClick={() => handleSelectTab("grn_register")}
         >
           Goods Receipt Register
         </button>
@@ -81,6 +121,10 @@ export default function ReportsPage() {
           <span>{error}</span>
         </div>
       )}
+
+      {tab === "customer_ledger" && <CustomerLedgerPanel />}
+
+      {tab === "supplier_ledger" && <SupplierLedgerPanel />}
 
       {tab === "trial_balance" && (
         <div className="card">

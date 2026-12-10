@@ -1,5 +1,6 @@
-"""Standards-compliant XLSX (OOXML) and PDF 1.4 export builders for Business Insights."""
+"""Standards-compliant XLSX (OOXML) and PDF 1.4 export builders for Business Insights and Ledgers."""
 
+from collections.abc import Callable
 from decimal import Decimal
 import io
 from xml.sax.saxutils import escape
@@ -7,6 +8,15 @@ import zipfile
 
 from app.models.billing import ShopSettings
 from app.schemas.insights import BusinessInsightsOverviewResponse
+from app.schemas.ledger import (
+    AgeingBreakdown,
+    ControlAccountReconciliation,
+    CustomerLedgerOverviewResponse,
+    CustomerStatementResponse,
+    LedgerStatementLine,
+    SupplierLedgerOverviewResponse,
+    SupplierStatementResponse,
+)
 
 
 def _col_ref(col_idx: int) -> str:
@@ -245,20 +255,32 @@ def _pdf_escape(text: str) -> str:
 class _SimplePdfBuilder:
     """Clean A4 PDF 1.4 multi-page tabular report writer using Type1 Helvetica fonts."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, footer_label: str = "Adinath Agro Service ERP") -> None:
         self.pages: list[list[str]] = []
         self.commands: list[str] = []
-        self.y = 800
+        self.footer_label = footer_label
+        self.continuation_header: Callable[[], None] | None = None
+        self._in_header = False
+        self.y = 805
         self.new_page()
+
+    def set_continuation_header(self, callback: Callable[[], None] | None) -> None:
+        self.continuation_header = callback
 
     def new_page(self) -> None:
         if self.commands:
             self.pages.append(self.commands)
         self.commands = []
         self.y = 805
+        if self.continuation_header is not None and not self._in_header:
+            self._in_header = True
+            try:
+                self.continuation_header()
+            finally:
+                self._in_header = False
 
     def ensure_space(self, needed: int = 24) -> None:
-        if self.y - needed < 48:
+        if self.y - needed < 54:
             self.new_page()
 
     def banner(self, title: str, subtitle: str) -> None:
@@ -296,17 +318,28 @@ class _SimplePdfBuilder:
 
     def build(self) -> bytes:
         pages_all = [*self.pages, self.commands] if self.commands else self.pages
+        total_pages = max(len(pages_all), 1)
+        rendered_pages: list[list[str]] = []
+        for page_idx, cmds in enumerate(pages_all, start=1):
+            with_footer = [
+                *cmds,
+                "0.84 0.87 0.90 RG 0.5 w 36 38 m 559 38 l S",
+                f"BT /F1 8 Tf 0.443 0.502 0.588 rg 40 24 Td ({_pdf_escape(self.footer_label)}) Tj ET",
+                f"BT /F1 8 Tf 0.443 0.502 0.588 rg 492 24 Td ({_pdf_escape(f'Page {page_idx} of {total_pages}')}) Tj ET",
+            ]
+            rendered_pages.append(with_footer)
+
         objects: list[bytes] = []
 
         # 1: Catalog, 2: Pages, 3: F1 Helvetica, 4: F2 Helvetica-Bold
         objects.append(b"<< /Type /Catalog /Pages 2 0 R >>")
-        page_obj_nums = [5 + i * 2 for i in range(len(pages_all))]
+        page_obj_nums = [5 + i * 2 for i in range(len(rendered_pages))]
         kids_str = " ".join(f"{n} 0 R" for n in page_obj_nums)
-        objects.append(f"<< /Type /Pages /Kids [ {kids_str} ] /Count {len(pages_all)} >>".encode("latin-1"))
+        objects.append(f"<< /Type /Pages /Kids [ {kids_str} ] /Count {len(rendered_pages)} >>".encode("latin-1"))
         objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
         objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
 
-        for idx, cmds in enumerate(pages_all):
+        for idx, cmds in enumerate(rendered_pages):
             page_num = 5 + idx * 2
             content_num = page_num + 1
             stream_bytes = "\n".join(cmds).encode("latin-1")
@@ -427,4 +460,500 @@ def build_insights_pdf(
         (510, f"{comp.previous.net_profit:,.2f}"),
     ])
 
+    return pdf.build()
+
+
+# ---------------------------------------------------------------------------
+# Customer & Supplier Ledger / Statement Export Builders
+# ---------------------------------------------------------------------------
+
+
+def _reconciliation_sheet_rows(reconciliation: list[ControlAccountReconciliation]) -> list[list[object]]:
+    rows: list[list[object]] = [
+        ["Control Account", "Account Name", "GL Debit", "GL Credit", "GL Net Balance", "Subledger Balance", "Variance", "Reconciled", "Note"]
+    ]
+    for r in reconciliation:
+        rows.append([
+            r.account_code,
+            r.account_name,
+            r.gl_total_debit,
+            r.gl_total_credit,
+            r.gl_net_balance,
+            r.subledger_balance,
+            r.variance,
+            r.is_reconciled,
+            r.note or "",
+        ])
+    return rows
+
+
+def _append_reconciliation_pdf(pdf: _SimplePdfBuilder, reconciliation: list[ControlAccountReconciliation]) -> None:
+    pdf.section("GL Control Account Reconciliation")
+    pdf.row([(40, "Code"), (92, "Account"), (232, "GL Net"), (320, "Subledger"), (412, "Variance"), (492, "Status")], bold=True)
+    for r in reconciliation:
+        pdf.row([
+            (40, r.account_code),
+            (92, r.account_name[:22]),
+            (232, f"{r.gl_net_balance:,.2f}"),
+            (320, f"{r.subledger_balance:,.2f}"),
+            (412, f"{r.variance:,.2f}"),
+            (492, "RECONCILED" if r.is_reconciled else "VARIANCE"),
+        ])
+
+
+def _append_ageing_pdf(pdf: _SimplePdfBuilder, label: str, ageing: AgeingBreakdown) -> None:
+    pdf.section(f"{label} Ageing Breakdown")
+    pdf.row([(40, "Current (Not Due)"), (135, "1-30 Days"), (225, "31-60 Days"), (315, "61-90 Days"), (405, "90+ Days"), (490, "Total Overdue")], bold=True)
+    pdf.row([
+        (40, f"Rs. {ageing.current_not_due:,.2f}"),
+        (135, f"Rs. {ageing.days_1_30:,.2f}"),
+        (225, f"Rs. {ageing.days_31_60:,.2f}"),
+        (315, f"Rs. {ageing.days_61_90:,.2f}"),
+        (405, f"Rs. {ageing.days_90_plus:,.2f}"),
+        (490, f"Rs. {ageing.overdue_total:,.2f}"),
+    ], bold=True)
+
+
+def _statement_entries_sheet_rows(
+    entries: list[LedgerStatementLine],
+    *,
+    from_date_str: str,
+    to_date_str: str,
+    opening_balance: Decimal,
+    opening_type: str,
+    total_debit: Decimal,
+    total_credit: Decimal,
+    closing_balance: Decimal,
+    closing_type: str,
+) -> tuple[list[list[object]], set[int]]:
+    rows: list[list[object]] = [
+        ["Date", "Type", "Document No", "Reference", "Description", "Status", "Journal No", "Debit", "Credit", "Running Balance", "Bal Type"],
+        [from_date_str, "OPENING", "OPENING-BAL", "", "Opening Balance brought forward", "POSTED", "", "", "", opening_balance, opening_type],
+    ]
+    for e in entries:
+        rows.append([
+            e.entry_date.isoformat(),
+            e.transaction_type,
+            e.document_number,
+            e.reference_number or "",
+            e.description,
+            e.status,
+            e.journal_entry_number or "",
+            e.debit_amount,
+            e.credit_amount,
+            e.running_balance,
+            e.balance_type,
+        ])
+    closing_row_idx = len(rows) + 1
+    rows.append([
+        to_date_str,
+        "CLOSING",
+        "CLOSING-BAL",
+        "",
+        "Period Totals & Closing Balance",
+        "POSTED",
+        "",
+        total_debit,
+        total_credit,
+        closing_balance,
+        closing_type,
+    ])
+    return rows, {1, 2, closing_row_idx}
+
+
+def _append_statement_pdf_entries(
+    pdf: _SimplePdfBuilder,
+    banner_title: str,
+    banner_subtitle: str,
+    entries: list[LedgerStatementLine],
+    *,
+    from_date_str: str,
+    to_date_str: str,
+    opening_balance: Decimal,
+    opening_type: str,
+    total_debit: Decimal,
+    total_credit: Decimal,
+    closing_balance: Decimal,
+    closing_type: str,
+) -> None:
+    def _cont_header() -> None:
+        pdf.banner(f"{banner_title} (Continued)", banner_subtitle)
+        pdf.row([(40, "Date"), (98, "Doc / Type"), (208, "Description"), (340, "Debit"), (405, "Credit"), (470, "Balance")], bold=True)
+
+    pdf.set_continuation_header(_cont_header)
+    pdf.section("Account Transaction Statement")
+    pdf.row([(40, "Date"), (98, "Doc / Type"), (208, "Description"), (340, "Debit"), (405, "Credit"), (470, "Balance")], bold=True)
+    pdf.row([
+        (40, from_date_str),
+        (98, "OPENING"),
+        (208, "Opening Balance b/f"),
+        (340, "-"),
+        (405, "-"),
+        (470, f"{opening_balance:,.2f} {opening_type}"),
+    ], bold=True)
+    if not entries:
+        pdf.row([(40, "No ledger transactions recorded in this date window.")])
+    for e in entries:
+        status_tag = f" [{e.status}]" if not e.affects_balance else ""
+        doc_label = f"{e.document_number} ({e.transaction_type[:4]})"
+        pdf.row([
+            (40, e.entry_date.isoformat()),
+            (98, doc_label[:20]),
+            (208, f"{e.description[:22]}{status_tag}"[:26]),
+            (340, f"{e.debit_amount:,.2f}"),
+            (405, f"{e.credit_amount:,.2f}"),
+            (470, f"{e.running_balance:,.2f} {e.balance_type}"),
+        ])
+    pdf.row([
+        (40, to_date_str),
+        (98, "CLOSING"),
+        (208, "Period Totals & Closing"),
+        (340, f"{total_debit:,.2f}"),
+        (405, f"{total_credit:,.2f}"),
+        (470, f"{closing_balance:,.2f} {closing_type}"),
+    ], bold=True)
+    pdf.set_continuation_header(None)
+
+
+def build_customer_ledger_excel(overview: CustomerLedgerOverviewResponse, shop: ShopSettings) -> bytes:
+    """Export Customer Ledger overview, ageing, and GL control reconciliation to Excel."""
+    s = overview.summary
+    window = f"{overview.from_date.isoformat()} to {overview.to_date.isoformat()}" if overview.from_date and overview.to_date else f"As of {overview.as_of_date.isoformat()}"
+    summary_rows: list[list[object]] = [
+        [shop.shop_name, "Customer Ledger Overview", f"GSTIN: {shop.gstin or 'N/A'}"],
+        ["Reporting Window", window, f"As of Date: {overview.as_of_date.isoformat()}"],
+        [],
+        ["Metric", "Value", "Metric", "Value"],
+        ["Total Customers", s.total_customers, "Active With Balance", s.active_customers_with_balance],
+        ["Total Invoiced", s.total_invoiced, "Total Receipts", s.total_receipts],
+        ["Outstanding Receivable", s.total_receivable, "Overdue Receivable", s.overdue_receivable],
+        ["Unallocated Advances", s.total_unallocated_advances, "Unsettled Return Credits", s.total_unsettled_return_credits],
+        ["Pending Offline UPI", s.pending_offline_receipts, "Net Customer Position", s.net_customer_position],
+    ]
+    ledger_rows: list[list[object]] = [[
+        "Code", "Customer Name", "Category", "Phone", "GSTIN", "Credit Limit", "Terms", "Active",
+        "Invoiced", "Receipts", "Returns Credited", "Refunded", "Outstanding Receivable",
+        "Unallocated Advance", "Unsettled Return Cr", "Pending Offline UPI",
+        "Net Balance", "Bal Type", "Current", "1-30d", "31-60d", "61-90d", "90+d", "Overdue Total",
+    ]]
+    for c in overview.items:
+        ledger_rows.append([
+            c.customer_code, c.name, c.customer_category, c.phone or "", c.gstin or "", c.credit_limit,
+            c.payment_terms or "", c.is_active, c.total_invoiced, c.total_receipts, c.total_returns_credited,
+            c.total_refunded, c.outstanding_receivable, c.unallocated_advance, c.unsettled_return_credit,
+            c.pending_offline_receipts, c.net_balance, c.net_balance_type,
+            c.ageing.current_not_due, c.ageing.days_1_30, c.ageing.days_31_60, c.ageing.days_61_90,
+            c.ageing.days_90_plus, c.ageing.overdue_total,
+        ])
+    recon_rows = _reconciliation_sheet_rows(overview.reconciliation)
+    return build_xlsx_workbook([
+        ("Summary", summary_rows, {1, 4}),
+        ("Customer Ledger", ledger_rows, {1}),
+        ("GL Reconciliation", recon_rows, {1}),
+    ])
+
+
+def build_customer_ledger_pdf(overview: CustomerLedgerOverviewResponse, shop: ShopSettings) -> bytes:
+    """Export Customer Ledger overview & GL reconciliation as multi-page A4 PDF."""
+    s = overview.summary
+    pdf = _SimplePdfBuilder(footer_label=f"{shop.shop_name} | Customer Ledger | As of {overview.as_of_date.isoformat()}")
+    sub = f"GSTIN: {shop.gstin or 'N/A'} | As of: {overview.as_of_date.isoformat()} | Customers: {overview.total}"
+    title = f"{shop.shop_name} - Customer Ledger Overview"
+    pdf.banner(title, sub)
+
+    pdf.section("Receivables Control Summary")
+    pdf.row([(40, "Metric"), (200, "Amount (Rs.)"), (310, "Metric"), (470, "Amount (Rs.)")], bold=True)
+    pdf.row([(40, "Total Invoiced"), (200, f"{s.total_invoiced:,.2f}"), (310, "Total Receipts"), (470, f"{s.total_receipts:,.2f}")])
+    pdf.row([(40, "Outstanding Receivable"), (200, f"{s.total_receivable:,.2f}"), (310, "Overdue Receivable"), (470, f"{s.overdue_receivable:,.2f}")])
+    pdf.row([(40, "Unallocated Advances"), (200, f"{s.total_unallocated_advances:,.2f}"), (310, "Unsettled Return Credits"), (470, f"{s.total_unsettled_return_credits:,.2f}")])
+    pdf.row([(40, "Pending Offline UPI"), (200, f"{s.pending_offline_receipts:,.2f}"), (310, "Net Position (AR-Adv-Cr)"), (470, f"{s.net_customer_position:,.2f}")], bold=True)
+
+    _append_reconciliation_pdf(pdf, overview.reconciliation)
+
+    def _cont() -> None:
+        pdf.banner(f"{title} (Continued)", sub)
+        pdf.row([(40, "Customer"), (172, "Invoiced"), (238, "Receipts"), (304, "Receivable"), (372, "Overdue"), (436, "Adv/Cr"), (496, "Net Bal")], bold=True)
+
+    pdf.set_continuation_header(_cont)
+    pdf.section("Customer-wise Ledger Balances & Ageing")
+    pdf.row([(40, "Customer"), (172, "Invoiced"), (238, "Receipts"), (304, "Receivable"), (372, "Overdue"), (436, "Adv/Cr"), (496, "Net Bal")], bold=True)
+    if not overview.items:
+        pdf.row([(40, "No customers matched the selected filter.")])
+    for c in overview.items:
+        adv_cr = c.unallocated_advance + c.unsettled_return_credit
+        pdf.row([
+            (40, f"{c.customer_code} {c.name}"[:22]),
+            (172, f"{c.total_invoiced:,.2f}"),
+            (238, f"{c.total_receipts:,.2f}"),
+            (304, f"{c.outstanding_receivable:,.2f}"),
+            (372, f"{c.ageing.overdue_total:,.2f}"),
+            (436, f"{adv_cr:,.2f}"),
+            (496, f"{c.net_balance:,.2f} {c.net_balance_type}"),
+        ])
+    pdf.set_continuation_header(None)
+    return pdf.build()
+
+
+def build_customer_statement_excel(stmt: CustomerStatementResponse, shop: ShopSettings) -> bytes:
+    """Export an individual Customer Account Statement to multi-sheet Excel."""
+    c = stmt.customer
+    header_rows: list[list[object]] = [
+        [shop.shop_name, "Customer Account Statement", f"GSTIN: {shop.gstin or 'N/A'}"],
+        ["Customer Code", c.customer_code, "Customer Name", c.name, "Category", c.customer_category],
+        ["Phone", c.phone or "", "Business Name", c.business_name or "", "GSTIN", c.gstin or ""],
+        ["Credit Limit", c.credit_limit, "Payment Terms", c.payment_terms or "", "Period", f"{stmt.from_date.isoformat()} to {stmt.to_date.isoformat()}"],
+        [],
+        ["Opening Balance", stmt.opening_balance, stmt.opening_balance_type, "Total Debit", stmt.total_debit, "Total Credit", stmt.total_credit],
+        ["Closing Balance", stmt.closing_balance, stmt.closing_balance_type, "Open Receivable", c.outstanding_receivable, "Overdue", c.ageing.overdue_total],
+    ]
+    entry_rows, entry_bold = _statement_entries_sheet_rows(
+        stmt.entries,
+        from_date_str=stmt.from_date.isoformat(),
+        to_date_str=stmt.to_date.isoformat(),
+        opening_balance=stmt.opening_balance,
+        opening_type=stmt.opening_balance_type,
+        total_debit=stmt.total_debit,
+        total_credit=stmt.total_credit,
+        closing_balance=stmt.closing_balance,
+        closing_type=stmt.closing_balance_type,
+    )
+    open_inv_rows: list[list[object]] = [
+        ["Invoice No", "Invoice Date", "Due Date", "Pay Status", "Delivery", "Grand Total", "Received", "Return Cr", "Outstanding", "Days Overdue", "Bucket"]
+    ]
+    for inv in stmt.open_invoices:
+        open_inv_rows.append([
+            inv.invoice_number, inv.invoice_date.isoformat(), inv.due_date.isoformat() if inv.due_date else "",
+            inv.payment_status, inv.delivery_status, inv.grand_total, inv.amount_received,
+            inv.credit_note_applied, inv.outstanding_amount, inv.days_overdue, inv.ageing_bucket,
+        ])
+    return build_xlsx_workbook([
+        ("Account Summary", header_rows, {1, 6, 7}),
+        ("Statement Ledger", entry_rows, entry_bold),
+        ("Open Invoices & Ageing", open_inv_rows, {1}),
+    ])
+
+
+def build_customer_statement_pdf(stmt: CustomerStatementResponse, shop: ShopSettings) -> bytes:
+    """Export an individual Customer Account Statement as multi-page A4 PDF."""
+    c = stmt.customer
+    title = f"{shop.shop_name} - Customer Statement"
+    sub = f"{c.customer_code} - {c.name} | Period: {stmt.from_date.isoformat()} to {stmt.to_date.isoformat()} | GSTIN: {c.gstin or 'N/A'}"
+    pdf = _SimplePdfBuilder(footer_label=f"{shop.shop_name} | {c.customer_code} {c.name} | Statement")
+    pdf.banner(title, sub)
+
+    pdf.section("Customer Account Summary")
+    pdf.row([(40, "Phone / Business"), (170, f"{c.phone or '-'} / {(c.business_name or '-')[:22]}"), (340, "Credit Limit / Terms"), (470, f"{c.credit_limit:,.2f} / {(c.payment_terms or '-')[:12]}")])
+    pdf.row([(40, "Opening Balance"), (170, f"Rs. {stmt.opening_balance:,.2f} {stmt.opening_balance_type}"), (340, "Closing Balance"), (470, f"Rs. {stmt.closing_balance:,.2f} {stmt.closing_balance_type}")], bold=True)
+    pdf.row([(40, "Open Receivable"), (170, f"Rs. {c.outstanding_receivable:,.2f}"), (340, "Unallocated Advance / Ret Cr"), (470, f"Rs. {(c.unallocated_advance + c.unsettled_return_credit):,.2f}")])
+
+    _append_ageing_pdf(pdf, "Receivable", stmt.ageing)
+    _append_statement_pdf_entries(
+        pdf,
+        title,
+        sub,
+        stmt.entries,
+        from_date_str=stmt.from_date.isoformat(),
+        to_date_str=stmt.to_date.isoformat(),
+        opening_balance=stmt.opening_balance,
+        opening_type=stmt.opening_balance_type,
+        total_debit=stmt.total_debit,
+        total_credit=stmt.total_credit,
+        closing_balance=stmt.closing_balance,
+        closing_type=stmt.closing_balance_type,
+    )
+
+    if stmt.open_invoices:
+        pdf.section("Open Invoices & Overdue Status")
+        pdf.row([(40, "Invoice No"), (135, "Date"), (215, "Due Date"), (295, "Grand Total"), (395, "Outstanding"), (485, "Ageing")], bold=True)
+        for inv in stmt.open_invoices:
+            pdf.row([
+                (40, inv.invoice_number),
+                (135, inv.invoice_date.isoformat()),
+                (215, inv.due_date.isoformat() if inv.due_date else "-"),
+                (295, f"{inv.grand_total:,.2f}"),
+                (395, f"{inv.outstanding_amount:,.2f}"),
+                (485, f"{inv.ageing_bucket} ({inv.days_overdue}d)"),
+            ])
+    return pdf.build()
+
+
+def build_supplier_ledger_excel(overview: SupplierLedgerOverviewResponse, shop: ShopSettings) -> bytes:
+    """Export Supplier Ledger overview, ageing, and GL control reconciliation to Excel."""
+    s = overview.summary
+    window = f"{overview.from_date.isoformat()} to {overview.to_date.isoformat()}" if overview.from_date and overview.to_date else f"As of {overview.as_of_date.isoformat()}"
+    summary_rows: list[list[object]] = [
+        [shop.shop_name, "Supplier Ledger Overview", f"GSTIN: {shop.gstin or 'N/A'}"],
+        ["Reporting Window", window, f"As of Date: {overview.as_of_date.isoformat()}"],
+        [],
+        ["Metric", "Value", "Metric", "Value"],
+        ["Total Suppliers", s.total_suppliers, "Active With Balance", s.active_suppliers_with_balance],
+        ["Total GRN Value", s.total_grn_value, "Total Supplier Bills", s.total_billed],
+        ["Total Supplier Paid", s.total_paid, "Outstanding Payable", s.total_payable],
+        ["Unbilled GRNI", s.total_unbilled_grni, "Supplier Advances", s.total_supplier_advances],
+        ["Overdue Payable", s.overdue_payable, "Net Supplier Position", s.net_supplier_position],
+    ]
+    ledger_rows: list[list[object]] = [[
+        "Code", "Supplier Name", "Contact", "Phone", "GSTIN", "Credit Limit", "Terms", "Active",
+        "GRN Value", "Billed", "Paid", "Debit Notes", "Outstanding Payable", "Unbilled GRNI",
+        "Unallocated Advance", "Net Balance", "Bal Type",
+        "Current", "1-30d", "31-60d", "61-90d", "90+d", "Overdue Total",
+    ]]
+    for sup in overview.items:
+        ledger_rows.append([
+            sup.supplier_code, sup.name, sup.contact_person or "", sup.phone or "", sup.gstin or "",
+            sup.credit_limit, sup.payment_terms or "", sup.is_active, sup.total_grn_value, sup.total_billed,
+            sup.total_paid, sup.total_debit_notes, sup.outstanding_payable, sup.unbilled_grni,
+            sup.unallocated_advance, sup.net_balance, sup.net_balance_type,
+            sup.ageing.current_not_due, sup.ageing.days_1_30, sup.ageing.days_31_60, sup.ageing.days_61_90,
+            sup.ageing.days_90_plus, sup.ageing.overdue_total,
+        ])
+    recon_rows = _reconciliation_sheet_rows(overview.reconciliation)
+    return build_xlsx_workbook([
+        ("Summary", summary_rows, {1, 4}),
+        ("Supplier Ledger", ledger_rows, {1}),
+        ("GL Reconciliation", recon_rows, {1}),
+    ])
+
+
+def build_supplier_ledger_pdf(overview: SupplierLedgerOverviewResponse, shop: ShopSettings) -> bytes:
+    """Export Supplier Ledger overview & GL reconciliation as multi-page A4 PDF."""
+    s = overview.summary
+    pdf = _SimplePdfBuilder(footer_label=f"{shop.shop_name} | Supplier Ledger | As of {overview.as_of_date.isoformat()}")
+    sub = f"GSTIN: {shop.gstin or 'N/A'} | As of: {overview.as_of_date.isoformat()} | Suppliers: {overview.total}"
+    title = f"{shop.shop_name} - Supplier Ledger Overview"
+    pdf.banner(title, sub)
+
+    pdf.section("Payables & GRNI Control Summary")
+    pdf.row([(40, "Metric"), (200, "Amount (Rs.)"), (310, "Metric"), (470, "Amount (Rs.)")], bold=True)
+    pdf.row([(40, "Total GRN Receipts"), (200, f"{s.total_grn_value:,.2f}"), (310, "Total Supplier Bills"), (470, f"{s.total_billed:,.2f}")])
+    pdf.row([(40, "Total Payments"), (200, f"{s.total_paid:,.2f}"), (310, "Outstanding Payable"), (470, f"{s.total_payable:,.2f}")])
+    pdf.row([(40, "Unbilled GRNI"), (200, f"{s.total_unbilled_grni:,.2f}"), (310, "Supplier Advances"), (470, f"{s.total_supplier_advances:,.2f}")])
+    pdf.row([(40, "Overdue Payable"), (200, f"{s.overdue_payable:,.2f}"), (310, "Net Position (AP-Adv)"), (470, f"{s.net_supplier_position:,.2f}")], bold=True)
+
+    _append_reconciliation_pdf(pdf, overview.reconciliation)
+
+    def _cont() -> None:
+        pdf.banner(f"{title} (Continued)", sub)
+        pdf.row([(40, "Supplier"), (172, "GRN Val"), (238, "Billed"), (304, "Paid/DN"), (372, "Payable"), (436, "Unb.GRNI"), (496, "Net Bal")], bold=True)
+
+    pdf.set_continuation_header(_cont)
+    pdf.section("Supplier-wise Ledger Balances & Ageing")
+    pdf.row([(40, "Supplier"), (172, "GRN Val"), (238, "Billed"), (304, "Paid/DN"), (372, "Payable"), (436, "Unb.GRNI"), (496, "Net Bal")], bold=True)
+    if not overview.items:
+        pdf.row([(40, "No suppliers matched the selected filter.")])
+    for sup in overview.items:
+        paid_dn = sup.total_paid + sup.total_debit_notes
+        pdf.row([
+            (40, f"{sup.supplier_code} {sup.name}"[:22]),
+            (172, f"{sup.total_grn_value:,.2f}"),
+            (238, f"{sup.total_billed:,.2f}"),
+            (304, f"{paid_dn:,.2f}"),
+            (372, f"{sup.outstanding_payable:,.2f}"),
+            (436, f"{sup.unbilled_grni:,.2f}"),
+            (496, f"{sup.net_balance:,.2f} {sup.net_balance_type}"),
+        ])
+    pdf.set_continuation_header(None)
+    return pdf.build()
+
+
+def build_supplier_statement_excel(stmt: SupplierStatementResponse, shop: ShopSettings) -> bytes:
+    """Export an individual Supplier Account Statement to multi-sheet Excel."""
+    sup = stmt.supplier
+    header_rows: list[list[object]] = [
+        [shop.shop_name, "Supplier Account Statement", f"GSTIN: {shop.gstin or 'N/A'}"],
+        ["Supplier Code", sup.supplier_code, "Supplier Name", sup.name, "Contact", sup.contact_person or ""],
+        ["Phone", sup.phone or "", "Business Name", sup.business_name or "", "GSTIN", sup.gstin or ""],
+        ["Credit Limit", sup.credit_limit, "Payment Terms", sup.payment_terms or "", "Period", f"{stmt.from_date.isoformat()} to {stmt.to_date.isoformat()}"],
+        [],
+        ["Opening Balance", stmt.opening_balance, stmt.opening_balance_type, "Total Debit", stmt.total_debit, "Total Credit", stmt.total_credit],
+        ["Closing Balance", stmt.closing_balance, stmt.closing_balance_type, "Open Payable", sup.outstanding_payable, "Unbilled GRNI", sup.unbilled_grni],
+    ]
+    entry_rows, entry_bold = _statement_entries_sheet_rows(
+        stmt.entries,
+        from_date_str=stmt.from_date.isoformat(),
+        to_date_str=stmt.to_date.isoformat(),
+        opening_balance=stmt.opening_balance,
+        opening_type=stmt.opening_balance_type,
+        total_debit=stmt.total_debit,
+        total_credit=stmt.total_credit,
+        closing_balance=stmt.closing_balance,
+        closing_type=stmt.closing_balance_type,
+    )
+    open_bill_rows: list[list[object]] = [
+        ["Bill No", "Supplier Inv No", "Bill Date", "Due Date", "Pay Status", "Grand Total", "Paid", "Debit Notes", "Outstanding", "Days Overdue", "Bucket"]
+    ]
+    for b in stmt.open_bills:
+        open_bill_rows.append([
+            b.bill_number, b.supplier_invoice_number or "", b.bill_date.isoformat(),
+            b.due_date.isoformat() if b.due_date else "", b.payment_status, b.grand_total,
+            b.amount_paid, b.debit_note_applied, b.outstanding_amount, b.days_overdue, b.ageing_bucket,
+        ])
+    grni_rows: list[list[object]] = [
+        ["GRN No", "PO No", "Receipt Date", "Supplier Inv No", "GRN Total Value", "Unbilled GRNI Value"]
+    ]
+    for g in stmt.unbilled_grns:
+        grni_rows.append([
+            g.grn_number, g.po_number, g.receipt_date.isoformat(),
+            g.supplier_invoice_no or "", g.total_received_value, g.unbilled_grni_value,
+        ])
+    return build_xlsx_workbook([
+        ("Account Summary", header_rows, {1, 6, 7}),
+        ("Statement Ledger", entry_rows, entry_bold),
+        ("Open Bills & Ageing", open_bill_rows, {1}),
+        ("Unbilled GRNs", grni_rows, {1}),
+    ])
+
+
+def build_supplier_statement_pdf(stmt: SupplierStatementResponse, shop: ShopSettings) -> bytes:
+    """Export an individual Supplier Account Statement as multi-page A4 PDF."""
+    sup = stmt.supplier
+    title = f"{shop.shop_name} - Supplier Statement"
+    sub = f"{sup.supplier_code} - {sup.name} | Period: {stmt.from_date.isoformat()} to {stmt.to_date.isoformat()} | GSTIN: {sup.gstin or 'N/A'}"
+    pdf = _SimplePdfBuilder(footer_label=f"{shop.shop_name} | {sup.supplier_code} {sup.name} | Statement")
+    pdf.banner(title, sub)
+
+    pdf.section("Supplier Account Summary")
+    pdf.row([(40, "Phone / Business"), (170, f"{sup.phone or '-'} / {(sup.business_name or '-')[:22]}"), (340, "Credit Limit / Terms"), (470, f"{sup.credit_limit:,.2f} / {(sup.payment_terms or '-')[:12]}")])
+    pdf.row([(40, "Opening Balance"), (170, f"Rs. {stmt.opening_balance:,.2f} {stmt.opening_balance_type}"), (340, "Closing Balance"), (470, f"Rs. {stmt.closing_balance:,.2f} {stmt.closing_balance_type}")], bold=True)
+    pdf.row([(40, "Open Payable"), (170, f"Rs. {sup.outstanding_payable:,.2f}"), (340, "Unbilled GRNI / Advance"), (470, f"Rs. {sup.unbilled_grni:,.2f} / Rs. {sup.unallocated_advance:,.2f}")])
+
+    _append_ageing_pdf(pdf, "Payable", stmt.ageing)
+    _append_statement_pdf_entries(
+        pdf,
+        title,
+        sub,
+        stmt.entries,
+        from_date_str=stmt.from_date.isoformat(),
+        to_date_str=stmt.to_date.isoformat(),
+        opening_balance=stmt.opening_balance,
+        opening_type=stmt.opening_balance_type,
+        total_debit=stmt.total_debit,
+        total_credit=stmt.total_credit,
+        closing_balance=stmt.closing_balance,
+        closing_type=stmt.closing_balance_type,
+    )
+
+    if stmt.open_bills:
+        pdf.section("Open Supplier Bills & Overdue Status")
+        pdf.row([(40, "Bill No"), (135, "Bill Date"), (215, "Due Date"), (295, "Grand Total"), (395, "Outstanding"), (485, "Ageing")], bold=True)
+        for b in stmt.open_bills:
+            pdf.row([
+                (40, b.bill_number),
+                (135, b.bill_date.isoformat()),
+                (215, b.due_date.isoformat() if b.due_date else "-"),
+                (295, f"{b.grand_total:,.2f}"),
+                (395, f"{b.outstanding_amount:,.2f}"),
+                (485, f"{b.ageing_bucket} ({b.days_overdue}d)"),
+            ])
+    if stmt.unbilled_grns:
+        pdf.section("Unbilled Goods Receipts (Open GRNI)")
+        pdf.row([(40, "GRN No"), (135, "PO No"), (235, "Date"), (355, "GRN Value"), (465, "Unbilled GRNI")], bold=True)
+        for g in stmt.unbilled_grns:
+            pdf.row([
+                (40, g.grn_number),
+                (135, g.po_number),
+                (235, g.receipt_date.isoformat()),
+                (355, f"{g.total_received_value:,.2f}"),
+                (465, f"{g.unbilled_grni_value:,.2f}"),
+            ])
     return pdf.build()

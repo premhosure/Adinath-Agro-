@@ -26,6 +26,22 @@ from app.schemas.purchasing import (
     SupplierResponse,
     SupplierUpdate,
 )
+from app.schemas.purchasing_ap import (
+    PurchaseReturnCreate,
+    PurchaseReturnListResponse,
+    PurchaseReturnResponse,
+    PurchaseReturnReverseRequest,
+    SupplierBillCreate,
+    SupplierBillFromGrnCreate,
+    SupplierBillListResponse,
+    SupplierBillResponse,
+    SupplierBillReverseRequest,
+    SupplierPaymentAllocateRequest,
+    SupplierPaymentCreate,
+    SupplierPaymentListResponse,
+    SupplierPaymentResponse,
+    SupplierPaymentReverseRequest,
+)
 from app.services.purchasing import (
     approve_purchase_order,
     associate_supplier_product,
@@ -45,6 +61,24 @@ from app.services.purchasing import (
     post_goods_receipt,
     update_purchase_order,
     update_supplier,
+)
+from app.services.purchasing_ap import (
+    allocate_supplier_payment,
+    create_purchase_return,
+    create_supplier_bill,
+    create_supplier_bill_from_grn,
+    create_supplier_payment,
+    delete_draft_supplier_bill,
+    get_purchase_return,
+    get_supplier_bill,
+    get_supplier_payment,
+    list_purchase_returns,
+    list_supplier_bills,
+    list_supplier_payments,
+    post_draft_supplier_bill,
+    reverse_purchase_return,
+    reverse_supplier_bill,
+    reverse_supplier_payment,
 )
 
 router = APIRouter(prefix="/purchasing", tags=["purchasing"])
@@ -290,3 +324,245 @@ def post_grn_route(
         current_user=current_user,
         header_idempotency_key=idempotency_key,
     )
+
+
+# ---------------------------------------------------------------------------
+# Supplier Bills (Clearing GRNI into Accounts Payable)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/bills", response_model=SupplierBillListResponse, summary="List supplier bills")
+def read_supplier_bills(
+    _user: Annotated[User, Depends(require_permission("purchasing", "view"))],
+    db: Annotated[Session, Depends(get_db)],
+    supplier_id: uuid.UUID | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    payment_status: str | None = Query(default=None),
+    search: str | None = Query(default=None, max_length=120),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+) -> SupplierBillListResponse:
+    return list_supplier_bills(
+        db,
+        supplier_id=supplier_id,
+        status_filter=status_filter,
+        payment_status=payment_status,
+        search=search,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/bills/{bill_id}", response_model=SupplierBillResponse, summary="Get supplier bill detail")
+def read_supplier_bill(
+    bill_id: uuid.UUID,
+    _user: Annotated[User, Depends(require_permission("purchasing", "view"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> SupplierBillResponse:
+    return get_supplier_bill(db, bill_id)
+
+
+@router.post(
+    "/bills",
+    response_model=SupplierBillResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create supplier bill (clears GRNI into Accounts Payable without double-counting stock)",
+)
+def create_supplier_bill_route(
+    payload: SupplierBillCreate,
+    current_user: Annotated[User, Depends(require_permission("purchasing", "bill"))],
+    db: Annotated[Session, Depends(get_db)],
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> SupplierBillResponse:
+    return create_supplier_bill(db, payload=payload, current_user=current_user, header_idempotency_key=idempotency_key)
+
+
+@router.post(
+    "/grns/{grn_id}/bill",
+    response_model=SupplierBillResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Convert a posted GRN directly into a Supplier Bill",
+)
+def create_bill_from_grn_route(
+    grn_id: uuid.UUID,
+    payload: SupplierBillFromGrnCreate,
+    current_user: Annotated[User, Depends(require_permission("purchasing", "bill"))],
+    db: Annotated[Session, Depends(get_db)],
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> SupplierBillResponse:
+    return create_supplier_bill_from_grn(
+        db,
+        grn_id=grn_id,
+        payload=payload,
+        current_user=current_user,
+        header_idempotency_key=idempotency_key,
+    )
+
+
+@router.post("/bills/{bill_id}/post", response_model=SupplierBillResponse, summary="Post draft supplier bill")
+def post_supplier_bill_route(
+    bill_id: uuid.UUID,
+    current_user: Annotated[User, Depends(require_permission("purchasing", "bill"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> SupplierBillResponse:
+    return post_draft_supplier_bill(db, bill_id=bill_id, current_user=current_user)
+
+
+@router.delete(
+    "/bills/{bill_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a DRAFT supplier bill",
+)
+def delete_supplier_bill_route(
+    bill_id: uuid.UUID,
+    current_user: Annotated[User, Depends(require_permission("purchasing", "bill"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> None:
+    delete_draft_supplier_bill(db, bill_id=bill_id, current_user=current_user)
+
+
+@router.post("/bills/{bill_id}/reverse", response_model=SupplierBillResponse, summary="Reverse posted supplier bill")
+def reverse_supplier_bill_route(
+    bill_id: uuid.UUID,
+    payload: SupplierBillReverseRequest,
+    current_user: Annotated[User, Depends(require_permission("purchasing", "bill"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> SupplierBillResponse:
+    return reverse_supplier_bill(db, bill_id=bill_id, payload=payload, current_user=current_user)
+
+
+# ---------------------------------------------------------------------------
+# Supplier Payments & Advances
+# ---------------------------------------------------------------------------
+
+
+@router.get("/payments", response_model=SupplierPaymentListResponse, summary="List supplier payments & advances")
+def read_supplier_payments(
+    _user: Annotated[User, Depends(require_permission("purchasing", "view"))],
+    db: Annotated[Session, Depends(get_db)],
+    supplier_id: uuid.UUID | None = Query(default=None),
+    has_unallocated_only: bool = Query(default=False),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+) -> SupplierPaymentListResponse:
+    return list_supplier_payments(
+        db,
+        supplier_id=supplier_id,
+        has_unallocated_only=has_unallocated_only,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/payments/{payment_id}", response_model=SupplierPaymentResponse, summary="Get supplier payment detail")
+def read_supplier_payment(
+    payment_id: uuid.UUID,
+    _user: Annotated[User, Depends(require_permission("purchasing", "view"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> SupplierPaymentResponse:
+    return get_supplier_payment(db, payment_id)
+
+
+@router.post(
+    "/payments",
+    response_model=SupplierPaymentResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Record supplier payment and/or supplier advance",
+)
+def create_supplier_payment_route(
+    payload: SupplierPaymentCreate,
+    current_user: Annotated[User, Depends(require_permission("purchasing", "pay"))],
+    db: Annotated[Session, Depends(get_db)],
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> SupplierPaymentResponse:
+    return create_supplier_payment(db, payload=payload, current_user=current_user, header_idempotency_key=idempotency_key)
+
+
+@router.post(
+    "/payments/{payment_id}/allocate",
+    response_model=SupplierPaymentResponse,
+    summary="Allocate unallocated supplier advance onto posted supplier bills",
+)
+def allocate_supplier_payment_route(
+    payment_id: uuid.UUID,
+    payload: SupplierPaymentAllocateRequest,
+    current_user: Annotated[User, Depends(require_permission("purchasing", "pay"))],
+    db: Annotated[Session, Depends(get_db)],
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> SupplierPaymentResponse:
+    return allocate_supplier_payment(
+        db,
+        payment_id=payment_id,
+        payload=payload,
+        current_user=current_user,
+        header_idempotency_key=idempotency_key,
+    )
+
+
+@router.post(
+    "/payments/{payment_id}/reverse",
+    response_model=SupplierPaymentResponse,
+    summary="Reverse posted supplier payment or advance",
+)
+def reverse_supplier_payment_route(
+    payment_id: uuid.UUID,
+    payload: SupplierPaymentReverseRequest,
+    current_user: Annotated[User, Depends(require_permission("purchasing", "pay"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> SupplierPaymentResponse:
+    return reverse_supplier_payment(db, payment_id=payment_id, payload=payload, current_user=current_user)
+
+
+# ---------------------------------------------------------------------------
+# Purchase Returns & Debit Notes
+# ---------------------------------------------------------------------------
+
+
+@router.get("/returns", response_model=PurchaseReturnListResponse, summary="List purchase returns & debit notes")
+def read_purchase_returns(
+    _user: Annotated[User, Depends(require_permission("purchasing", "view"))],
+    db: Annotated[Session, Depends(get_db)],
+    supplier_id: uuid.UUID | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+) -> PurchaseReturnListResponse:
+    return list_purchase_returns(db, supplier_id=supplier_id, status_filter=status_filter, page=page, page_size=page_size)
+
+
+@router.get("/returns/{return_id}", response_model=PurchaseReturnResponse, summary="Get purchase return detail")
+def read_purchase_return(
+    return_id: uuid.UUID,
+    _user: Annotated[User, Depends(require_permission("purchasing", "view"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> PurchaseReturnResponse:
+    return get_purchase_return(db, return_id)
+
+
+@router.post(
+    "/returns",
+    response_model=PurchaseReturnResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create and post a purchase return & debit note",
+)
+def create_purchase_return_route(
+    payload: PurchaseReturnCreate,
+    current_user: Annotated[User, Depends(require_permission("purchasing", "return"))],
+    db: Annotated[Session, Depends(get_db)],
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> PurchaseReturnResponse:
+    return create_purchase_return(db, payload=payload, current_user=current_user, header_idempotency_key=idempotency_key)
+
+
+@router.post(
+    "/returns/{return_id}/reverse",
+    response_model=PurchaseReturnResponse,
+    summary="Controlled reversal of a posted purchase return",
+)
+def reverse_purchase_return_route(
+    return_id: uuid.UUID,
+    payload: PurchaseReturnReverseRequest,
+    current_user: Annotated[User, Depends(require_permission("purchasing", "return"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> PurchaseReturnResponse:
+    return reverse_purchase_return(db, return_id=return_id, payload=payload, current_user=current_user)

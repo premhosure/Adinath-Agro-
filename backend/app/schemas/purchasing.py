@@ -335,6 +335,8 @@ class GrnResponse(BaseModel):
     status: str
     journal_entry_id: uuid.UUID | None
     journal_entry_number: str | None = None
+    billed_bill_id: uuid.UUID | None = None
+    billed_bill_number: str | None = None
     total_received_value: Decimal
     posted_at: datetime
     items: list[GrnItemResponse]

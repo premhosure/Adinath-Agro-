@@ -1,25 +1,35 @@
 import { useCallback, useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   AlertCircle,
   Ban,
+  Banknote,
   CheckCircle2,
   Edit2,
   Eye,
+  FileText,
   Link2,
   PackageCheck,
   Plus,
+  Receipt,
+  RotateCcw,
   Search,
+  Trash2,
   X,
 } from "lucide-react";
 import { apiRequest } from "../api/client";
 import ConfirmDialog from "../components/ConfirmDialog";
 import DataTable from "../components/DataTable";
+import SupplierLedgerPanel from "../components/ledgers/SupplierLedgerPanel";
 import GrnModal from "../components/purchasing/GrnModal";
 import PurchaseOrderModal from "../components/purchasing/PurchaseOrderModal";
+import PurchaseReturnModal from "../components/purchasing/PurchaseReturnModal";
+import SupplierBillModal from "../components/purchasing/SupplierBillModal";
 import SupplierDetailModal from "../components/purchasing/SupplierDetailModal";
 import SupplierModal from "../components/purchasing/SupplierModal";
-import { formatPrice, formatQuantity } from "../utils/formatters";
+import SupplierPaymentModal from "../components/purchasing/SupplierPaymentModal";
+import { useAuth } from "../context/AuthContext";
+import { formatCurrency, formatPrice, formatQuantity } from "../utils/formatters";
 
 const PO_BADGES = {
   DRAFT: "badge-neutral",
@@ -31,6 +41,21 @@ const PO_BADGES = {
 };
 
 export default function PurchasePage() {
+  const navigate = useNavigate();
+  const { user } = useAuth();
+  const hasPerm = useCallback(
+    (perm) => {
+      if (!user) return false;
+      const roles = user.roles || [];
+      if (roles.includes("owner") || roles.includes("admin")) return true;
+      return (user.permissions || []).includes(perm);
+    },
+    [user]
+  );
+  const canBill = hasPerm("purchasing:bill");
+  const canPay = hasPerm("purchasing:pay");
+  const canReturn = hasPerm("purchasing:return");
+
   const [searchParams, setSearchParams] = useSearchParams();
   const [tab, setTab] = useState("orders");
   const [poPrefill, setPoPrefill] = useState(null);
@@ -72,6 +97,35 @@ export default function PurchasePage() {
   const [supplierModalOpen, setSupplierModalOpen] = useState(false);
   const [editingSupplier, setEditingSupplier] = useState(null);
   const [detailSupplier, setDetailSupplier] = useState(null);
+
+  // Supplier Bills (AP) state
+  const [billSearch, setBillSearch] = useState("");
+  const [billStatusFilter, setBillStatusFilter] = useState("");
+  const [billPage, setBillPage] = useState(1);
+  const [bills, setBills] = useState([]);
+  const [billTotal, setBillTotal] = useState(0);
+  const [billLoading, setBillLoading] = useState(false);
+  const [billModalOpen, setBillModalOpen] = useState(false);
+  const [billTargetGrn, setBillTargetGrn] = useState(null);
+  const [billConfirm, setBillConfirm] = useState(null); // { mode: 'post'|'delete'|'reverse', bill }
+
+  // Supplier Payments & Advances state
+  const [payPage, setPayPage] = useState(1);
+  const [payments, setPayments] = useState([]);
+  const [payTotal, setPayTotal] = useState(0);
+  const [payLoading, setPayLoading] = useState(false);
+  const [payModalOpen, setPayModalOpen] = useState(false);
+  const [payInitBill, setPayInitBill] = useState(null);
+  const [payAllocTarget, setPayAllocTarget] = useState(null);
+  const [payReverseTarget, setPayReverseTarget] = useState(null);
+
+  // Purchase Returns & Debit Notes state
+  const [retPage, setRetPage] = useState(1);
+  const [returnsList, setReturnsList] = useState([]);
+  const [retTotal, setRetTotal] = useState(0);
+  const [retLoading, setRetLoading] = useState(false);
+  const [retModalOpen, setRetModalOpen] = useState(false);
+  const [retReverseTarget, setRetReverseTarget] = useState(null);
 
   const loadMasterData = useCallback(async () => {
     try {
@@ -149,6 +203,59 @@ export default function PurchasePage() {
     }
   }, [supSearch, supActiveFilter, supPage]);
 
+  const loadBills = useCallback(async () => {
+    setBillLoading(true);
+    setError("");
+    try {
+      const data = await apiRequest("/api/purchasing/bills", {
+        params: {
+          search: billSearch.trim() || undefined,
+          status: billStatusFilter || undefined,
+          page: billPage,
+          page_size: 20,
+        },
+      });
+      setBills(data.items || []);
+      setBillTotal(data.total || 0);
+    } catch (err) {
+      setError(err.message || "Unable to load supplier bills.");
+    } finally {
+      setBillLoading(false);
+    }
+  }, [billPage, billSearch, billStatusFilter]);
+
+  const loadPayments = useCallback(async () => {
+    setPayLoading(true);
+    setError("");
+    try {
+      const data = await apiRequest("/api/purchasing/payments", {
+        params: { page: payPage, page_size: 20 },
+      });
+      setPayments(data.items || []);
+      setPayTotal(data.total || 0);
+    } catch (err) {
+      setError(err.message || "Unable to load supplier payments.");
+    } finally {
+      setPayLoading(false);
+    }
+  }, [payPage]);
+
+  const loadReturns = useCallback(async () => {
+    setRetLoading(true);
+    setError("");
+    try {
+      const data = await apiRequest("/api/purchasing/returns", {
+        params: { page: retPage, page_size: 20 },
+      });
+      setReturnsList(data.items || []);
+      setRetTotal(data.total || 0);
+    } catch (err) {
+      setError(err.message || "Unable to load purchase returns.");
+    } finally {
+      setRetLoading(false);
+    }
+  }, [retPage]);
+
   useEffect(() => {
     loadMasterData();
   }, [loadMasterData]);
@@ -177,8 +284,11 @@ export default function PurchasePage() {
   useEffect(() => {
     if (tab === "orders") loadPurchaseOrders();
     else if (tab === "grns") loadGrns();
-    else loadSuppliers();
-  }, [tab, loadPurchaseOrders, loadGrns, loadSuppliers]);
+    else if (tab === "bills") loadBills();
+    else if (tab === "payments") loadPayments();
+    else if (tab === "returns") loadReturns();
+    else if (tab === "suppliers") loadSuppliers();
+  }, [tab, loadPurchaseOrders, loadGrns, loadBills, loadPayments, loadReturns, loadSuppliers]);
 
   async function handleSaveSupplier(payload) {
     if (editingSupplier) {
@@ -381,19 +491,44 @@ export default function PurchasePage() {
       render: (r) => formatPrice(r.total_received_value),
     },
     {
+      key: "bill_status",
+      label: "AP Bill",
+      render: (r) =>
+        r.billed_bill_number ? (
+          <span className="badge badge-success">{r.billed_bill_number}</span>
+        ) : (
+          <span className="badge badge-warn">Unbilled GRNI</span>
+        ),
+    },
+    {
       key: "actions",
       label: "Actions",
       headerClassName: "text-center",
       cellClassName: "text-center",
       render: (r) => (
-        <button
-          type="button"
-          className="icon-btn"
-          title={`View ${r.grn_number}`}
-          onClick={() => setViewingGrn(r)}
-        >
-          <Eye size={14} />
-        </button>
+        <div className="table-actions-cell">
+          <button
+            type="button"
+            className="icon-btn"
+            title={`View ${r.grn_number}`}
+            onClick={() => setViewingGrn(r)}
+          >
+            <Eye size={14} />
+          </button>
+          {canBill && !r.billed_bill_id && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              title={`Convert ${r.grn_number} to Supplier Bill`}
+              onClick={() => {
+                setBillTargetGrn(r);
+                setBillModalOpen(true);
+              }}
+            >
+              <Receipt size={12} /> Bill
+            </button>
+          )}
+        </div>
       ),
     },
   ];
@@ -445,6 +580,14 @@ export default function PurchasePage() {
       cellClassName: "text-center",
       render: (s) => (
         <div className="table-actions-cell">
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            title={`Open Supplier Statement for ${s.name}`}
+            onClick={() => navigate(`/reports/supplier-ledger/${s.id}`)}
+          >
+            <FileText size={13} /> Statement
+          </button>
           <button
             type="button"
             className="icon-btn"
@@ -524,10 +667,38 @@ export default function PurchasePage() {
         </button>
         <button
           type="button"
+          className={`tab-btn${tab === "bills" ? " active" : ""}`}
+          onClick={() => setTab("bills")}
+        >
+          Supplier Bills
+        </button>
+        <button
+          type="button"
+          className={`tab-btn${tab === "payments" ? " active" : ""}`}
+          onClick={() => setTab("payments")}
+        >
+          Payments &amp; Advances
+        </button>
+        <button
+          type="button"
+          className={`tab-btn${tab === "returns" ? " active" : ""}`}
+          onClick={() => setTab("returns")}
+        >
+          Purchase Returns
+        </button>
+        <button
+          type="button"
           className={`tab-btn${tab === "suppliers" ? " active" : ""}`}
           onClick={() => setTab("suppliers")}
         >
           Suppliers
+        </button>
+        <button
+          type="button"
+          className={`tab-btn${tab === "supplier_ledger" ? " active" : ""}`}
+          onClick={() => setTab("supplier_ledger")}
+        >
+          Supplier Ledger
         </button>
       </div>
 
@@ -629,6 +800,250 @@ export default function PurchasePage() {
           />
         </div>
       )}
+
+      {tab === "bills" && (
+        <div className="card">
+          <div className="card-header" style={{ flexWrap: "wrap", gap: 10 }}>
+            <h2 className="card-title">Supplier Bills (Accounts Payable)</h2>
+            <div className="toolbar-group">
+              <input
+                type="search"
+                className="input"
+                style={{ width: 220 }}
+                placeholder="Search bill or supplier..."
+                value={billSearch}
+                onChange={(e) => {
+                  setBillSearch(e.target.value);
+                  setBillPage(1);
+                }}
+              />
+              <select
+                className="select"
+                style={{ width: 140 }}
+                value={billStatusFilter}
+                onChange={(e) => {
+                  setBillStatusFilter(e.target.value);
+                  setBillPage(1);
+                }}
+              >
+                <option value="">All Statuses</option>
+                <option value="DRAFT">Draft</option>
+                <option value="POSTED">Posted</option>
+                <option value="REVERSED">Reversed</option>
+              </select>
+              {canBill && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => {
+                    setBillTargetGrn(null);
+                    setBillModalOpen(true);
+                  }}
+                >
+                  <Plus size={14} /> New Supplier Bill
+                </button>
+              )}
+            </div>
+          </div>
+          <DataTable
+            columns={[
+              { key: "no", label: "Bill No.", cellClassName: "num", render: (b) => <strong>{b.bill_number}</strong> },
+              { key: "sup", label: "Supplier", render: (b) => `${b.supplier_name}${b.grn_number ? ` (${b.grn_number})` : ""}` },
+              { key: "dt", label: "Date / Due", render: (b) => `${b.bill_date}${b.due_date ? ` / ${b.due_date}` : ""}` },
+              {
+                key: "st",
+                label: "Status",
+                render: (b) => (
+                  <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                    <span className={`badge ${b.status === "POSTED" ? "badge-info" : b.status === "REVERSED" ? "badge-danger" : "badge-neutral"}`}>
+                      {b.status}
+                    </span>
+                    {b.status === "POSTED" && (
+                      <span className={`badge ${b.payment_status === "PAID" ? "badge-success" : b.payment_status === "PARTIAL" ? "badge-warn" : "badge-danger"}`}>
+                        {b.payment_status}
+                      </span>
+                    )}
+                  </div>
+                ),
+              },
+              { key: "tot", label: "Grand Total", headerClassName: "text-right", cellClassName: "text-right num", render: (b) => formatPrice(b.grand_total) },
+              { key: "open", label: "Outstanding", headerClassName: "text-right", cellClassName: "text-right num", render: (b) => <strong>{formatPrice(b.outstanding_amount)}</strong> },
+              {
+                key: "actions",
+                label: "Actions",
+                headerClassName: "text-right",
+                cellClassName: "text-right",
+                render: (b) => (
+                  <div className="table-actions-cell">
+                    {canBill && b.status === "DRAFT" && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => setBillConfirm({ mode: "post", bill: b })}
+                        >
+                          Post
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn icon-btn-danger"
+                          title="Delete Draft Bill"
+                          onClick={() => setBillConfirm({ mode: "delete", bill: b })}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </>
+                    )}
+                    {canPay && b.status === "POSTED" && Number(b.outstanding_amount) > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          setPayInitBill(b);
+                          setPayAllocTarget(null);
+                          setPayModalOpen(true);
+                        }}
+                      >
+                        <Banknote size={13} /> Pay
+                      </button>
+                    )}
+                    {canBill && b.status === "POSTED" && Number(b.amount_paid) === 0 && (
+                      <button
+                        type="button"
+                        className="icon-btn icon-btn-danger"
+                        title={`Reverse ${b.bill_number}`}
+                        onClick={() => setBillConfirm({ mode: "reverse", bill: b })}
+                      >
+                        <RotateCcw size={14} />
+                      </button>
+                    )}
+                  </div>
+                ),
+              },
+            ]}
+            rows={bills}
+            rowKey={(b) => b.id}
+            loading={billLoading}
+            emptyMessage="No supplier bills recorded yet. Convert a GRN or create a bill directly."
+            pagination={{ page: billPage, pageSize: 20, total: billTotal, onPageChange: setBillPage }}
+          />
+        </div>
+      )}
+
+      {tab === "payments" && (
+        <div className="card">
+          <div className="card-header">
+            <h2 className="card-title">Supplier Payments &amp; Advances</h2>
+            {canPay && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  setPayInitBill(null);
+                  setPayAllocTarget(null);
+                  setPayModalOpen(true);
+                }}
+              >
+                <Plus size={14} /> Record Payment / Advance
+              </button>
+            )}
+          </div>
+          <DataTable
+            columns={[
+              { key: "no", label: "Payment No.", cellClassName: "num", render: (p) => <strong>{p.payment_number}</strong> },
+              { key: "sup", label: "Supplier", render: (p) => p.supplier_name },
+              { key: "dt", label: "Date / Mode", render: (p) => `${p.payment_date} · ${p.payment_mode}` },
+              { key: "st", label: "Status", render: (p) => <span className={`badge ${p.status === "POSTED" ? "badge-success" : "badge-danger"}`}>{p.status}</span> },
+              { key: "tot", label: "Amount (₹)", headerClassName: "text-right", cellClassName: "text-right num", render: (p) => formatPrice(p.total_amount) },
+              { key: "unalloc", label: "Advance Left (₹)", headerClassName: "text-right", cellClassName: "text-right num", render: (p) => <strong>{formatPrice(p.unallocated_amount)}</strong> },
+              {
+                key: "actions",
+                label: "Actions",
+                headerClassName: "text-right",
+                cellClassName: "text-right",
+                render: (p) => (
+                  <div className="table-actions-cell">
+                    {canPay && p.status === "POSTED" && Number(p.unallocated_amount) > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          setPayInitBill(null);
+                          setPayAllocTarget(p);
+                          setPayModalOpen(true);
+                        }}
+                      >
+                        Allocate
+                      </button>
+                    )}
+                    {canPay && p.status === "POSTED" && (
+                      <button
+                        type="button"
+                        className="icon-btn icon-btn-danger"
+                        title={`Reverse ${p.payment_number}`}
+                        onClick={() => setPayReverseTarget(p)}
+                      >
+                        <RotateCcw size={14} />
+                      </button>
+                    )}
+                  </div>
+                ),
+              },
+            ]}
+            rows={payments}
+            rowKey={(p) => p.id}
+            loading={payLoading}
+            emptyMessage="No supplier payments recorded yet."
+            pagination={{ page: payPage, pageSize: 20, total: payTotal, onPageChange: setPayPage }}
+          />
+        </div>
+      )}
+
+      {tab === "returns" && (
+        <div className="card">
+          <div className="card-header">
+            <h2 className="card-title">Purchase Returns &amp; Debit Notes</h2>
+            {canReturn && (
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => setRetModalOpen(true)}>
+                <Plus size={14} /> New Purchase Return
+              </button>
+            )}
+          </div>
+          <DataTable
+            columns={[
+              { key: "no", label: "Return / DN No.", cellClassName: "num", render: (r) => <strong>{r.debit_note_number || r.return_number}</strong> },
+              { key: "sup", label: "Supplier", render: (r) => `${r.supplier_name}${r.bill_number ? ` (${r.bill_number})` : ""}` },
+              { key: "dt", label: "Return Date", render: (r) => r.return_date },
+              { key: "st", label: "Status", render: (r) => <span className={`badge ${r.status === "POSTED" ? "badge-info" : "badge-danger"}`}>{r.status}</span> },
+              { key: "tot", label: "Debit Note (₹)", headerClassName: "text-right", cellClassName: "text-right num", render: (r) => <strong>{formatPrice(r.total_return_amount)}</strong> },
+              {
+                key: "actions",
+                label: "Actions",
+                headerClassName: "text-right",
+                cellClassName: "text-right",
+                render: (r) =>
+                  canReturn && r.status === "POSTED" ? (
+                    <button
+                      type="button"
+                      className="icon-btn icon-btn-danger"
+                      title={`Reverse ${r.return_number}`}
+                      onClick={() => setRetReverseTarget(r)}
+                    >
+                      <RotateCcw size={14} />
+                    </button>
+                  ) : null,
+              },
+            ]}
+            rows={returnsList}
+            rowKey={(r) => r.id}
+            loading={retLoading}
+            emptyMessage="No purchase returns recorded yet."
+            pagination={{ page: retPage, pageSize: 20, total: retTotal, onPageChange: setRetPage }}
+          />
+        </div>
+      )}
+
+      {tab === "supplier_ledger" && <SupplierLedgerPanel />}
 
       {tab === "suppliers" && (
         <>
@@ -908,6 +1323,148 @@ export default function PurchasePage() {
             </div>
           </div>
         </div>
+      )}
+
+      <SupplierBillModal
+        isOpen={billModalOpen}
+        onClose={() => {
+          setBillModalOpen(false);
+          setBillTargetGrn(null);
+        }}
+        grn={billTargetGrn}
+        suppliers={allSuppliers}
+        products={allProducts}
+        onSaved={async (b) => {
+          setSuccessMsg(`Saved supplier bill ${b.bill_number} (${formatCurrency(b.grand_total)}).`);
+          await Promise.all([loadBills(), loadGrns()]);
+        }}
+      />
+
+      <SupplierPaymentModal
+        isOpen={payModalOpen}
+        onClose={() => {
+          setPayModalOpen(false);
+          setPayInitBill(null);
+          setPayAllocTarget(null);
+        }}
+        suppliers={allSuppliers}
+        initialBill={payInitBill}
+        allocatingPayment={payAllocTarget}
+        onSaved={async (p) => {
+          setSuccessMsg(`Posted ${p.payment_number} (${formatCurrency(p.total_amount)}).`);
+          await Promise.all([loadPayments(), loadBills()]);
+        }}
+      />
+
+      <PurchaseReturnModal
+        isOpen={retModalOpen}
+        onClose={() => setRetModalOpen(false)}
+        suppliers={allSuppliers}
+        products={allProducts}
+        onSaved={async (r) => {
+          setSuccessMsg(`Posted ${r.debit_note_number || r.return_number} (${formatCurrency(r.total_return_amount)}).`);
+          await Promise.all([loadReturns(), loadBills()]);
+        }}
+      />
+
+      {billConfirm && (
+        <ConfirmDialog
+          isOpen
+          title={
+            billConfirm.mode === "post"
+              ? `Post Bill ${billConfirm.bill.bill_number}`
+              : billConfirm.mode === "delete"
+                ? `Delete Draft Bill ${billConfirm.bill.bill_number}`
+                : `Reverse Bill ${billConfirm.bill.bill_number}`
+          }
+          message={
+            billConfirm.mode === "reverse"
+              ? "Reversing a posted supplier bill reverses GL AP/GRNI/ITC entries. Enter reason:"
+              : billConfirm.mode === "delete"
+                ? "Delete this DRAFT supplier bill permanently?"
+                : "Post this draft bill to Accounts Payable and clear GRNI?"
+          }
+          requireReason={billConfirm.mode === "reverse"}
+          confirmLabel={
+            billConfirm.mode === "post" ? "Post Bill" : billConfirm.mode === "delete" ? "Delete" : "Reverse Bill"
+          }
+          onCancel={() => setBillConfirm(null)}
+          onConfirm={async (reason) => {
+            try {
+              setError("");
+              if (billConfirm.mode === "post") {
+                await apiRequest(`/api/purchasing/bills/${billConfirm.bill.id}/post`, { method: "POST" });
+                setSuccessMsg(`Posted ${billConfirm.bill.bill_number}.`);
+              } else if (billConfirm.mode === "delete") {
+                await apiRequest(`/api/purchasing/bills/${billConfirm.bill.id}`, { method: "DELETE" });
+                setSuccessMsg(`Deleted draft ${billConfirm.bill.bill_number}.`);
+              } else {
+                await apiRequest(`/api/purchasing/bills/${billConfirm.bill.id}/reverse`, {
+                  method: "POST",
+                  body: { reason },
+                });
+                setSuccessMsg(`Reversed ${billConfirm.bill.bill_number}.`);
+              }
+              setBillConfirm(null);
+              await Promise.all([loadBills(), loadGrns()]);
+            } catch (err) {
+              setError(err.message || "Action failed.");
+              setBillConfirm(null);
+            }
+          }}
+        />
+      )}
+
+      {payReverseTarget && (
+        <ConfirmDialog
+          isOpen
+          title={`Reverse Payment ${payReverseTarget.payment_number}`}
+          message="Reversing a posted supplier payment restores open AP bills and reverses GL Cash/Bank entries. Enter reason:"
+          requireReason
+          confirmLabel="Reverse Payment"
+          onCancel={() => setPayReverseTarget(null)}
+          onConfirm={async (reason) => {
+            try {
+              setError("");
+              await apiRequest(`/api/purchasing/payments/${payReverseTarget.id}/reverse`, {
+                method: "POST",
+                body: { reason },
+              });
+              setSuccessMsg(`Reversed ${payReverseTarget.payment_number}.`);
+              setPayReverseTarget(null);
+              await Promise.all([loadPayments(), loadBills()]);
+            } catch (err) {
+              setError(err.message || "Failed to reverse payment.");
+              setPayReverseTarget(null);
+            }
+          }}
+        />
+      )}
+
+      {retReverseTarget && (
+        <ConfirmDialog
+          isOpen
+          title={`Reverse Purchase Return ${retReverseTarget.return_number}`}
+          message="Reversing a posted purchase return restores stock balance and reverses the debit note journal. Enter reason:"
+          requireReason
+          confirmLabel="Reverse Return"
+          onCancel={() => setRetReverseTarget(null)}
+          onConfirm={async (reason) => {
+            try {
+              setError("");
+              await apiRequest(`/api/purchasing/returns/${retReverseTarget.id}/reverse`, {
+                method: "POST",
+                body: { reason },
+              });
+              setSuccessMsg(`Reversed ${retReverseTarget.return_number}.`);
+              setRetReverseTarget(null);
+              await Promise.all([loadReturns(), loadBills()]);
+            } catch (err) {
+              setError(err.message || "Failed to reverse purchase return.");
+              setRetReverseTarget(null);
+            }
+          }}
+        />
       )}
     </>
   );

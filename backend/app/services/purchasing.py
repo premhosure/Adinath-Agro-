@@ -25,6 +25,7 @@ from app.models.purchasing import (
     PurchaseOrder,
     PurchaseOrderItem,
     Supplier,
+    SupplierBill,
     SupplierPriceHistory,
     SupplierProduct,
 )
@@ -186,7 +187,12 @@ def serialize_po(po: PurchaseOrder) -> PurchaseOrderResponse:
     )
 
 
-def serialize_grn(grn: GoodsReceiptNote) -> GrnResponse:
+def serialize_grn(
+    grn: GoodsReceiptNote,
+    *,
+    billed_bill_id: uuid.UUID | None = None,
+    billed_bill_number: str | None = None,
+) -> GrnResponse:
     return GrnResponse(
         id=grn.id,
         grn_number=grn.grn_number,
@@ -200,6 +206,8 @@ def serialize_grn(grn: GoodsReceiptNote) -> GrnResponse:
         status=grn.status,
         journal_entry_id=grn.journal_entry_id,
         journal_entry_number=grn.journal_entry.entry_number if grn.journal_entry else None,
+        billed_bill_id=billed_bill_id,
+        billed_bill_number=billed_bill_number,
         total_received_value=grn.total_received_value,
         posted_at=grn.posted_at,
         items=[
@@ -948,8 +956,28 @@ def list_grns(
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()
+    grn_ids = [grn.id for grn in rows]
+    billed_map: dict[uuid.UUID, tuple[uuid.UUID, str]] = {}
+    if grn_ids:
+        bills = db.execute(
+            select(SupplierBill.grn_id, SupplierBill.id, SupplierBill.bill_number).where(
+                SupplierBill.grn_id.in_(grn_ids),
+                SupplierBill.status != "REVERSED",
+            )
+        ).all()
+        for gid, bid, bnum in bills:
+            if gid is not None and gid not in billed_map:
+                billed_map[gid] = (bid, bnum)
+
     return GrnListResponse(
-        items=[serialize_grn(grn) for grn in rows],
+        items=[
+            serialize_grn(
+                grn,
+                billed_bill_id=billed_map[grn.id][0] if grn.id in billed_map else None,
+                billed_bill_number=billed_map[grn.id][1] if grn.id in billed_map else None,
+            )
+            for grn in rows
+        ],
         total=total,
         page=page,
         page_size=page_size,
@@ -960,7 +988,17 @@ def get_grn(db: Session, grn_id: uuid.UUID) -> GrnResponse:
     grn = db.scalar(select(GoodsReceiptNote).where(GoodsReceiptNote.id == grn_id))
     if grn is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="GRN not found.")
-    return serialize_grn(grn)
+    bill_row = db.execute(
+        select(SupplierBill.id, SupplierBill.bill_number).where(
+            SupplierBill.grn_id == grn.id,
+            SupplierBill.status != "REVERSED",
+        ).limit(1)
+    ).first()
+    return serialize_grn(
+        grn,
+        billed_bill_id=bill_row[0] if bill_row else None,
+        billed_bill_number=bill_row[1] if bill_row else None,
+    )
 
 
 def post_goods_receipt(

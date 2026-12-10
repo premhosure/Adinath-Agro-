@@ -64,6 +64,8 @@ from app.services.accounting import (
     post_advance_allocation_journal,
     post_customer_receipt_journal,
     post_delivery_cogs_journal,
+    post_sales_invoice_journal,
+    reverse_journal_internal,
 )
 from app.services.auth import get_user_permissions, get_user_roles
 from app.services.idempotency import mark_idempotency_completed, reserve_idempotency_key
@@ -674,6 +676,7 @@ def serialize_invoice(inv: SalesInvoice) -> SalesInvoiceResponse:
         outstanding_amount=_q2(inv.outstanding_amount),
         amount_in_words=inv.amount_in_words,
         override_credit_limit=inv.override_credit_limit,
+        journal_entry_id=inv.journal_entry_id,
         reversal_of_invoice_id=inv.reversal_of_invoice_id,
         reversed_by_invoice_id=inv.reversed_by_invoice_id,
         reversal_reason=inv.reversal_reason,
@@ -961,6 +964,23 @@ def _apply_invoice_posting(
     invoice.outstanding_amount = _q2(invoice.grand_total)
     invoice.posted_at = now
     invoice.posted_by_user_id = current_user.id
+
+    je = post_sales_invoice_journal(
+        db,
+        invoice_id=invoice.id,
+        invoice_number=invoice.invoice_number,
+        invoice_date=invoice.invoice_date,
+        customer_name=invoice.customer_name_snapshot,
+        taxable_after_discount=invoice.taxable_after_discount,
+        round_off_amount=invoice.round_off_amount,
+        cgst_total=invoice.cgst_total,
+        sgst_total=invoice.sgst_total,
+        igst_total=invoice.igst_total,
+        grand_total=invoice.grand_total,
+        user_id=current_user.id,
+    )
+    if je is not None:
+        invoice.journal_entry_id = je.id
 
     db.add(
         AuditLog(
@@ -1587,6 +1607,15 @@ def reverse_invoice(
     inv.reversed_by_invoice_id = rev_inv.id
     inv.reversal_reason = payload.reason.strip()
     inv.updated_by_user_id = current_user.id
+
+    if inv.journal_entry_id is not None:
+        reverse_journal_internal(
+            db,
+            entry_id=inv.journal_entry_id,
+            reversal_date=reversal_date,
+            reason=payload.reason.strip(),
+            user_id=current_user.id,
+        )
 
     db.add(
         AuditLog(
@@ -2570,7 +2599,12 @@ def allocate_customer_advance(
         )
 
     existing_alloc_by_inv = {a.invoice_id: a for a in receipt.allocations}
-    today = datetime.now(timezone.utc).date()
+    alloc_date = payload.allocation_date or datetime.now(timezone.utc).date()
+    if alloc_date < receipt.receipt_date:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Allocation date cannot be before receipt date.",
+        )
 
     for req in payload.allocations:
         inv = BillingRepository.get_invoice_for_update(db, req.invoice_id)
@@ -2604,7 +2638,7 @@ def allocate_customer_advance(
             allocation_id=alloc_row.id,
             receipt_number=receipt.receipt_number,
             invoice_number=inv.invoice_number,
-            entry_date=today,
+            entry_date=alloc_date,
             allocated_amount=amt,
             customer_name=receipt.customer.name if receipt.customer else "",
             user_id=current_user.id,

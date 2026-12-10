@@ -291,7 +291,9 @@ def compute_profit_and_loss(
     invoice_gross_revenue = _q2(inv_rev_raw)
     invoice_output_gst = _q2(inv_gst_raw)
 
-    # 2. Posted journal entries (POSTED + REVERSED so reversal pairs net to 0 cleanly; DRAFT excluded)
+    # 2. Posted journal entries (POSTED + REVERSED so reversal pairs net to 0 cleanly; DRAFT excluded).
+    # Exclude SALES_INVOICE AR/Revenue journals (and their reversals) because invoice revenue is aggregated directly above.
+    sales_inv_je_ids = select(JournalEntry.id).where(JournalEntry.source_type == "SALES_INVOICE")
     gl_rows = db.execute(
         select(
             Account.code,
@@ -306,6 +308,9 @@ def compute_profit_and_loss(
             JournalEntry.status.in_(("POSTED", "REVERSED")),
             JournalEntry.entry_date >= start_date,
             JournalEntry.entry_date <= end_date,
+            JournalEntry.source_type != "SALES_INVOICE",
+            (JournalEntry.reversal_of_entry_id.is_(None))
+            | (~JournalEntry.reversal_of_entry_id.in_(sales_inv_je_ids)),
         )
         .group_by(Account.code, Account.name, Account.account_type)
         .order_by(Account.code.asc())
