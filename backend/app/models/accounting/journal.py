@@ -39,7 +39,7 @@ class JournalEntry(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             name="valid_status",
         ),
         CheckConstraint(
-            "source_type IN ('MANUAL', 'GRN', 'BANK', 'PETTY_CASH', 'REVERSAL', 'SALES_DELIVERY', 'CUSTOMER_RECEIPT', 'ADVANCE_ALLOCATION', 'SALES_RETURN', 'SALES_RETURN_COGS', 'CUSTOMER_REFUND', 'EXPENSE', 'EXPENSE_PAYMENT')",
+            "source_type IN ('MANUAL', 'GRN', 'BANK', 'PETTY_CASH', 'REVERSAL', 'SALES_DELIVERY', 'CUSTOMER_RECEIPT', 'ADVANCE_ALLOCATION', 'SALES_RETURN', 'SALES_RETURN_COGS', 'CUSTOMER_REFUND', 'EXPENSE', 'EXPENSE_PAYMENT', 'OPENING_STOCK', 'STOCK_ADJUSTMENT')",
             name="valid_source_type",
         ),
         CheckConstraint("char_length(btrim(description)) > 0", name="description_non_empty"),

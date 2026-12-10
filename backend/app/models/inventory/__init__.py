@@ -7,6 +7,7 @@ from app.models.inventory.product import Product
 from app.models.inventory.product_batch import ProductBatch
 from app.models.inventory.product_uom_conversion import ProductUomConversion
 from app.models.inventory.selling_price_history import SellingPriceHistory
+from app.models.inventory.stock_adjustment import StockAdjustment
 from app.models.inventory.stock_movement import StockMovement
 
 __all__ = [
@@ -17,5 +18,6 @@ __all__ = [
     "ProductCategory",
     "ProductUomConversion",
     "SellingPriceHistory",
+    "StockAdjustment",
     "StockMovement",
 ]

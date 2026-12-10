@@ -190,6 +190,8 @@ class BillingProductSearchItem(BaseModel):
     gst_rate: Decimal
     is_tax_inclusive: bool
     quantity_on_hand: Decimal
+    expired_quantity: Decimal = Decimal("0.000")
+    sellable_quantity: Decimal | None = None
     track_batch: bool
     track_expiry: bool
 

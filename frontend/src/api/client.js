@@ -191,3 +191,40 @@ export async function apiRequest(path, options = {}) {
   });
   return response.status === 204 ? null : response.data;
 }
+
+export async function apiDownload(path, options = {}) {
+  const { params, defaultFilename = "report" } = options;
+  try {
+    const response = await apiClient.request({
+      url: path,
+      method: "GET",
+      params: cleanParams(params),
+      responseType: "blob",
+    });
+    const disp = response.headers?.["content-disposition"] || "";
+    const match = /filename="?([^";]+)"?/i.exec(disp);
+    const filename = match?.[1] || defaultFilename;
+    const blobUrl = window.URL.createObjectURL(response.data);
+    const link = document.createElement("a");
+    link.href = blobUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(blobUrl);
+    return filename;
+  } catch (err) {
+    if (err?.payload instanceof Blob) {
+      try {
+        const text = await err.payload.text();
+        const parsed = JSON.parse(text);
+        if (typeof parsed?.detail === "string") {
+          throw new ApiError(parsed.detail, err.status, parsed);
+        }
+      } catch (inner) {
+        if (inner instanceof ApiError) throw inner;
+      }
+    }
+    throw err;
+  }
+}

@@ -83,7 +83,7 @@ class SalesDelivery(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     items = relationship(
         "SalesDeliveryItem",
         back_populates="delivery",
-        order_by="SalesDeliveryItem.created_at.asc()",
+        order_by="SalesDeliveryItem.created_at.asc(), SalesDeliveryItem.expiry_date.asc(), SalesDeliveryItem.id.asc()",
         lazy="selectin",
     )
 

@@ -19,6 +19,7 @@ from app.models.billing import (
     SalesDeliveryItem,
     SalesInvoice,
     SalesInvoiceItem,
+    SalesReturn,
     ShopSettings,
 )
 from app.models.governance import AuditLog
@@ -587,9 +588,30 @@ def search_billing_products(
         stmt = stmt.where(or_(Product.name.ilike(term), Product.sku.ilike(term)))
 
     rows = db.execute(stmt.order_by(Product.name.asc()).limit(limit)).all()
+    today = date.today()
+    exp_prod_ids = [p.id for p, _ in rows if p.track_expiry]
+    expired_map: dict[uuid.UUID, Decimal] = {}
+    if exp_prod_ids:
+        exp_rows = db.execute(
+            select(ProductBatch.product_id, func.coalesce(func.sum(BatchInventoryBalance.quantity_on_hand), 0))
+            .join(BatchInventoryBalance, BatchInventoryBalance.batch_id == ProductBatch.id)
+            .where(
+                ProductBatch.product_id.in_(exp_prod_ids),
+                ProductBatch.expiry_date.is_not(None),
+                ProductBatch.expiry_date <= today,
+                BatchInventoryBalance.quantity_on_hand > 0,
+            )
+            .group_by(ProductBatch.product_id)
+        ).all()
+        for pid, eqty in exp_rows:
+            expired_map[pid] = _q3(Decimal(str(eqty or 0)))
+
     results: list[BillingProductSearchItem] = []
     for product, inv_bal in rows:
         sales_uom, sales_uom_factor, uom_options = _compute_uom_options(product)
+        on_hand = _q3(inv_bal.quantity_on_hand) if inv_bal else _ZERO_Q3
+        exp_qty = expired_map.get(product.id, _ZERO_Q3)
+        sellable_qty = _q3(max(_ZERO_Q3, on_hand - exp_qty))
         results.append(
             BillingProductSearchItem(
                 id=product.id,
@@ -604,7 +626,9 @@ def search_billing_products(
                 default_sale_price=_q4(product.default_sale_price),
                 gst_rate=_q2(product.gst_rate),
                 is_tax_inclusive=product.is_tax_inclusive,
-                quantity_on_hand=_q3(inv_bal.quantity_on_hand) if inv_bal else _ZERO_Q3,
+                quantity_on_hand=on_hand,
+                expired_quantity=exp_qty,
+                sellable_quantity=sellable_qty,
                 track_batch=product.track_batch,
                 track_expiry=product.track_expiry,
             )
@@ -1390,6 +1414,61 @@ def post_invoice(
         )
     db.commit()
     return resp
+
+
+def delete_draft_invoice(
+    db: Session,
+    *,
+    invoice_id: uuid.UUID,
+    current_user: User,
+) -> None:
+    """Allow deleting unposted DRAFT invoices while enforcing immutability for POSTED/FINALIZED ones."""
+    inv = BillingRepository.get_invoice_for_update(db, invoice_id)
+    if inv is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sales invoice not found.")
+    if inv.financial_status != "DRAFT":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Only DRAFT invoices can be deleted (status='{inv.financial_status}'). "
+                "Use controlled reversal instead."
+            ),
+        )
+    has_links = any(
+        (
+            db.scalar(select(SalesDelivery.id).where(SalesDelivery.invoice_id == inv.id).limit(1))
+            is not None,
+            db.scalar(select(ReceiptAllocation.id).where(ReceiptAllocation.invoice_id == inv.id).limit(1))
+            is not None,
+            db.scalar(select(SalesReturn.id).where(SalesReturn.invoice_id == inv.id).limit(1))
+            is not None,
+        )
+    )
+    if has_links:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Invoices linked to deliveries, receipts, or returns cannot be deleted.",
+        )
+
+    before = {
+        "invoice_number": inv.invoice_number,
+        "customer_id": str(inv.customer_id),
+        "grand_total": str(inv.grand_total),
+    }
+    for item in list(inv.items):
+        db.delete(item)
+    db.flush()
+    db.delete(inv)
+    db.add(
+        AuditLog(
+            user_id=current_user.id,
+            action="SALES_INVOICE_DRAFT_DELETED",
+            entity_type="sales_invoices",
+            entity_id=invoice_id,
+            before_data=before,
+        )
+    )
+    db.commit()
 
 
 def reverse_invoice(

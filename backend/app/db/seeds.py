@@ -52,6 +52,8 @@ PERMISSION_SPECS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("dashboard", "view", "View live ERP dashboard metrics", ("owner", "admin", "manager", "accountant", "staff")),
     ("inventory_catalog", "view", "View products and stock levels", ("owner", "admin", "manager", "accountant", "staff")),
     ("inventory_catalog", "manage", "Create and edit products", ("owner", "admin", "manager", "staff")),
+    ("inventory_stock", "adjust", "Create and cancel stock adjustment requests", ("owner", "admin", "manager", "staff")),
+    ("inventory_stock", "approve", "Approve or reject two-person stock adjustments", ("owner", "admin", "manager")),
     ("categories", "manage", "Create, edit, and deactivate categories", ("owner", "admin", "manager")),
     ("suppliers", "view", "View suppliers and price history", ("owner", "admin", "manager", "accountant", "staff")),
     ("suppliers", "manage", "Create and edit suppliers", ("owner", "admin", "manager")),

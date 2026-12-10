@@ -191,10 +191,47 @@ class ProductBase(BaseModel):
         return self
 
 
-class ProductCreate(ProductBase):
-    """Payload to create a new product without fabricating opening stock."""
+class OpeningStockInput(BaseModel):
+    """Optional governed opening stock captured during initial product creation."""
 
     model_config = ConfigDict(extra="forbid")
+
+    quantity: Decimal = Field(gt=Decimal("0"))
+    effective_date: date | None = None
+    unit_cost: Decimal = Field(default=Decimal("0.0000"), ge=Decimal("0"))
+    reference: str | None = Field(default=None, max_length=64)
+    batch_number: str | None = Field(default=None, max_length=64)
+    expiry_date: date | None = None
+
+    @model_validator(mode="after")
+    def validate_opening_fields(self) -> "OpeningStockInput":
+        self.reference = _clean_optional_str(self.reference)
+        self.batch_number = _clean_optional_str(self.batch_number)
+        return self
+
+
+class ProductCreate(ProductBase):
+    """Payload to create a new product with optional governed opening stock."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    opening_stock: OpeningStockInput | None = None
+
+    @model_validator(mode="after")
+    def validate_opening_stock_rules(self) -> "ProductCreate":
+        if self.opening_stock is None:
+            return self
+        if self.item_type == "service":
+            raise ValueError("Service items cannot carry opening stock.")
+        if self.track_batch and not self.opening_stock.batch_number:
+            raise ValueError("Batch number is required for opening stock of a batch-tracked product.")
+        if self.track_expiry:
+            if self.opening_stock.expiry_date is None:
+                raise ValueError("Expiry date is required for opening stock of an expiry-tracked product.")
+            eff_date = self.opening_stock.effective_date or date.today()
+            if self.opening_stock.expiry_date <= eff_date:
+                raise ValueError("Opening stock expiry date must be after the effective date.")
+        return self
 
 
 class ProductUpdate(BaseModel):
@@ -388,3 +425,356 @@ class ProductPriceHistoryResponse(BaseModel):
 
     selling_history: list[SellingPriceHistoryResponse]
     supplier_history: list[SupplierPriceHistoryItemResponse]
+
+
+class CatalogImportSourceRow(BaseModel):
+    """Raw catalog row extracted from a PDF, CSV, or Excel price list."""
+
+    source_serial_no: int = Field(ge=1)
+    requested_sku: str | None = Field(default=None, max_length=64)
+    original_description: str = Field(min_length=1, max_length=200)
+    hsn_sac: str = Field(default="", max_length=16)
+    gst_rate: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"), le=Decimal("100"))
+    historical_qty: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+    original_unit: str = Field(default="NOS", min_length=1, max_length=32)
+    rate_incl_tax: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+    rate_excl_tax: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+    source_amount: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+    handwritten_selling_price: Decimal | None = Field(default=None, ge=Decimal("0"))
+    suggested_category: str | None = Field(default=None, max_length=120)
+    is_tax_inclusive: bool = True
+
+
+class CatalogImportPreviewRequest(BaseModel):
+    """Request payload for previewing catalog master import."""
+
+    source: Literal["pdf_catalog_110", "custom"] = "pdf_catalog_110"
+    source_document: str | None = Field(default=None, max_length=255)
+    rows: list[CatalogImportSourceRow] | None = None
+
+
+class CatalogImportCommitRequest(BaseModel):
+    """Request payload for explicitly confirmed catalog master import commit."""
+
+    source: Literal["pdf_catalog_110", "custom"] = "pdf_catalog_110"
+    source_document: str | None = Field(default=None, max_length=255)
+    rows: list[CatalogImportSourceRow] | None = None
+    confirmed: bool = False
+    include_review_rows: bool = True
+    selected_serial_nos: list[int] | None = None
+
+
+class CatalogImportPreviewRowResponse(BaseModel):
+    """Detailed preview row comparing raw PDF extract against target Product master."""
+
+    source_serial_no: int
+    original_description: str
+    hsn_sac: str
+    gst_rate: Decimal
+    historical_qty: Decimal
+    original_unit: str
+    rate_incl_tax: Decimal
+    rate_excl_tax: Decimal
+    source_amount: Decimal
+    handwritten_selling_price: Decimal | None
+    selling_price_blank: bool
+    target_sku: str
+    target_name: str
+    target_category_name: str
+    target_uom: str
+    is_tax_inclusive: bool
+    target_purchase_price: Decimal
+    target_selling_price: Decimal | None
+    opening_stock_qty: Decimal
+    action: Literal["CREATE", "DUPLICATE", "SKIP_EXISTING"]
+    review_required: bool
+    review_reasons: list[str]
+    duplicate_of_serial_no: int | None = None
+    duplicate_of_sku: str | None = None
+    matched_existing_product_id: uuid.UUID | None = None
+    matched_existing_sku: str | None = None
+    matched_existing_name: str | None = None
+    all_source_serial_nos: list[int]
+
+
+class CatalogImportSummaryResponse(BaseModel):
+    """Aggregate preview metrics prior to explicit user confirmation."""
+
+    source_document: str
+    total_rows: int
+    valid_count: int
+    to_create_count: int
+    duplicate_count: int
+    matched_existing_count: int
+    review_required_count: int
+    missing_selling_price_count: int
+    opening_stock_policy: str
+
+
+class CatalogImportPreviewResponse(BaseModel):
+    """Full catalog preview payload."""
+
+    summary: CatalogImportSummaryResponse
+    rows: list[CatalogImportPreviewRowResponse]
+
+
+class CatalogImportCommitRowResult(BaseModel):
+    """Per-row execution outcome during catalog import commit."""
+
+    source_serial_no: int
+    target_sku: str
+    product_name: str
+    product_id: uuid.UUID | None = None
+    status: Literal[
+        "CREATED",
+        "SKIPPED_DUPLICATE",
+        "SKIPPED_EXISTING",
+        "SKIPPED_REVIEW",
+        "SKIPPED_UNSELECTED",
+        "FAILED",
+    ]
+    review_required: bool
+    opening_stock_qty: Decimal
+    message: str
+
+
+class CatalogImportCommitResponse(BaseModel):
+    """Summary and row outcomes returned after confirmed catalog import commit."""
+
+    source_document: str
+    total_rows: int
+    created_count: int
+    skipped_duplicate_count: int
+    skipped_existing_count: int
+    skipped_review_count: int
+    failed_count: int
+    review_required_created_count: int
+    results: list[CatalogImportCommitRowResult]
+
+
+class CatalogImportHistoryItemResponse(BaseModel):
+    """Preserved historical bulk import batch record."""
+
+    id: uuid.UUID
+    import_batch_id: str | None = None
+    source_document: str
+    total_rows: int
+    created_count: int
+    skipped_duplicate_count: int
+    skipped_existing_count: int
+    skipped_review_count: int
+    failed_count: int
+    review_required_created_count: int
+    opening_stock_policy: str
+    imported_by_user_id: uuid.UUID
+    imported_by_name: str
+    created_at: datetime
+
+
+class CatalogImportHistoryResponse(BaseModel):
+    """Paginated bulk import history list."""
+
+    items: list[CatalogImportHistoryItemResponse]
+    total: int
+    page: int
+    page_size: int
+
+
+class LowStockProductItem(BaseModel):
+    """Product at or below configured minimum stock threshold."""
+
+    product_id: uuid.UUID
+    sku: str
+    name: str
+    category_id: uuid.UUID | None
+    category_name: str | None
+    base_uom: str
+    quantity_on_hand: Decimal
+    reserved_quantity: Decimal
+    available_quantity: Decimal
+    min_stock_level: Decimal
+    max_stock_level: Decimal | None
+    reorder_qty: Decimal
+    shortage_qty: Decimal
+    suggested_order_qty: Decimal
+    default_purchase_price: Decimal
+    weighted_avg_cost: Decimal
+    preferred_supplier_id: uuid.UUID | None = None
+    preferred_supplier_name: str | None = None
+    stock_status: str
+
+
+class LowStockListResponse(BaseModel):
+    """Filtered, paginated low-stock items."""
+
+    items: list[LowStockProductItem]
+    total: int
+    page: int
+    page_size: int
+
+
+class ExpiryBatchItemResponse(BaseModel):
+    """Physical batch with expiry status and stock valuation metrics."""
+
+    batch_id: uuid.UUID
+    product_id: uuid.UUID
+    product_sku: str
+    product_name: str
+    category_name: str | None
+    base_uom: str
+    batch_number: str
+    manufacture_date: date | None
+    expiry_date: date | None
+    days_to_expiry: int | None
+    expiry_status: Literal["EXPIRED", "NEAR_EXPIRY", "VALID", "NO_EXPIRY"]
+    quantity_on_hand: Decimal
+    reserved_quantity: Decimal
+    quarantined_quantity: Decimal
+    damaged_quantity: Decimal
+    weighted_avg_cost: Decimal
+    stock_value: Decimal
+    track_expiry: bool
+    is_active: bool
+
+
+class ExpiryManagementResponse(BaseModel):
+    """Batch-wise expiry summary counters and paginated rows."""
+
+    within_days: int
+    expired_batches_count: int
+    near_expiry_batches_count: int
+    valid_batches_count: int
+    expired_stock_value: Decimal
+    near_expiry_stock_value: Decimal
+    items: list[ExpiryBatchItemResponse]
+    total: int
+    page: int
+    page_size: int
+
+
+class InventoryDashboardResponse(BaseModel):
+    """Inventory command center KPIs and preview alerts."""
+
+    total_active_products: int
+    total_active_goods: int
+    total_inactive_products: int
+    total_inventory_valuation: Decimal
+    total_stock_units: Decimal
+    low_stock_count: int
+    out_of_stock_count: int
+    near_expiry_count: int
+    expired_count: int
+    pending_adjustments_count: int
+    expiry_alert_days: int
+    low_stock_preview: list[LowStockProductItem]
+    expiring_batches_preview: list[ExpiryBatchItemResponse]
+
+
+class StockHistoryItemResponse(BaseModel):
+    """Immutable global stock ledger entry with before/after running balance."""
+
+    id: uuid.UUID
+    product_id: uuid.UUID
+    product_sku: str
+    product_name: str
+    base_uom: str
+    batch_id: uuid.UUID | None
+    batch_number: str | None
+    movement_type: str
+    entered_qty: Decimal
+    entered_uom: str
+    uom_factor: Decimal
+    previous_balance: Decimal
+    quantity_delta: Decimal
+    resulting_balance: Decimal
+    unit_cost: Decimal
+    total_cost: Decimal
+    wac_after: Decimal
+    balance_value_after: Decimal
+    reference_type: str
+    reference_id: uuid.UUID
+    reference_number: str
+    notes: str | None
+    created_by_user_id: uuid.UUID
+    created_by_name: str
+    created_at: datetime
+
+
+class StockHistoryListResponse(BaseModel):
+    """Paginated global stock history list."""
+
+    items: list[StockHistoryItemResponse]
+    total: int
+    page: int
+    page_size: int
+
+
+class StockAdjustmentCreate(BaseModel):
+    """Create a pending two-person stock adjustment request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    product_id: uuid.UUID
+    adjustment_type: Literal["ADJUSTMENT_IN", "ADJUSTMENT_OUT"]
+    entered_qty: Decimal = Field(gt=Decimal("0"))
+    entered_uom: str | None = Field(default=None, max_length=32)
+    unit_cost: Decimal | None = Field(default=None, ge=Decimal("0"))
+    effective_date: date | None = None
+    batch_id: uuid.UUID | None = None
+    new_batch_number: str | None = Field(default=None, max_length=64)
+    new_expiry_date: date | None = None
+    reason: str = Field(min_length=3, max_length=1000)
+    notes: str | None = Field(default=None, max_length=1000)
+    idempotency_key: str | None = Field(default=None, max_length=128)
+
+
+class StockAdjustmentReviewRequest(BaseModel):
+    """Approval, rejection, or cancellation note payload."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class StockAdjustmentResponse(BaseModel):
+    """Serialized stock adjustment voucher with two-person audit metadata."""
+
+    id: uuid.UUID
+    adjustment_number: str
+    product_id: uuid.UUID
+    product_sku: str
+    product_name: str
+    base_uom: str
+    batch_id: uuid.UUID | None
+    batch_number: str | None
+    new_batch_number: str | None
+    new_expiry_date: date | None
+    adjustment_type: Literal["ADJUSTMENT_IN", "ADJUSTMENT_OUT"]
+    entered_qty: Decimal
+    entered_uom: str
+    uom_factor: Decimal
+    base_quantity: Decimal
+    unit_cost: Decimal
+    effective_date: date
+    reason: str
+    notes: str | None
+    status: Literal["PENDING_APPROVAL", "APPROVED", "REJECTED", "CANCELLED"]
+    approval_request_id: uuid.UUID | None
+    requested_by_user_id: uuid.UUID
+    requested_by_name: str
+    reviewed_by_user_id: uuid.UUID | None
+    reviewed_by_name: str | None
+    review_note: str | None
+    reviewed_at: datetime | None
+    journal_entry_id: uuid.UUID | None
+    journal_entry_number: str | None
+    created_at: datetime
+
+
+class StockAdjustmentListResponse(BaseModel):
+    """Paginated stock adjustments list."""
+
+    items: list[StockAdjustmentResponse]
+    total: int
+    page: int
+    page_size: int

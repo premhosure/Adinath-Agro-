@@ -1,6 +1,7 @@
 """Single-store inventory category, UOM conversion, and product services."""
 
-from decimal import Decimal
+from datetime import date, datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Literal
 import uuid
 
@@ -12,14 +13,19 @@ from sqlalchemy.orm import Session
 from app.models.auth import User
 from app.models.governance import AuditLog
 from app.models.inventory import (
+    BatchInventoryBalance,
     InventoryBalance,
     Product,
+    ProductBatch,
     ProductCategory,
     ProductUomConversion,
     SellingPriceHistory,
+    StockMovement,
 )
 from app.repositories.inventory import InventoryRepository
 from app.repositories.purchasing import PurchasingRepository
+from app.services.accounting import post_opening_stock_journal
+from app.services.governance import validate_open_posting_date
 from app.schemas.inventory import (
     ProductBatchResponse,
     ProductCategoryCreate,
@@ -449,6 +455,7 @@ def list_products(
         stmt = stmt.where(
             or_(
                 Product.name.ilike(term),
+                Product.sku.ilike(term),
                 ProductCategory.name.ilike(term),
             )
         )
@@ -568,15 +575,93 @@ def create_product(
     )
 
     if product.item_type == "goods":
-        db.add(
-            InventoryBalance(
+        if payload.opening_stock is not None:
+            open_in = payload.opening_stock
+            eff_date = open_in.effective_date or date.today()
+            validate_open_posting_date(db, eff_date)
+            open_qty = open_in.quantity.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+            open_cost = open_in.unit_cost.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+            open_val = (open_qty * open_cost).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            now = datetime.now(timezone.utc)
+            ref_no = (open_in.reference or f"OPEN-{product.sku}").strip().upper()[:64]
+
+            inv_bal = InventoryBalance(
                 product_id=product.id,
-                quantity_on_hand=_ZERO_QTY,
+                quantity_on_hand=open_qty,
                 reserved_quantity=_ZERO_QTY,
-                weighted_avg_cost=_ZERO_PRICE,
-                total_inventory_value=_ZERO_VALUE,
+                weighted_avg_cost=open_cost,
+                total_inventory_value=open_val,
+                last_movement_at=now,
             )
-        )
+            db.add(inv_bal)
+
+            batch_id: uuid.UUID | None = None
+            if open_in.batch_number:
+                batch_obj = ProductBatch(
+                    product_id=product.id,
+                    batch_number=open_in.batch_number,
+                    expiry_date=open_in.expiry_date,
+                    notes="Initial opening stock batch",
+                    is_active=True,
+                )
+                db.add(batch_obj)
+                db.flush()
+                batch_id = batch_obj.id
+                db.add(
+                    BatchInventoryBalance(
+                        product_id=product.id,
+                        batch_id=batch_obj.id,
+                        quantity_on_hand=open_qty,
+                        reserved_quantity=_ZERO_QTY,
+                        weighted_avg_cost=open_cost,
+                        total_inventory_value=open_val,
+                        last_movement_at=now,
+                    )
+                )
+
+            movement = StockMovement(
+                product_id=product.id,
+                batch_id=batch_id,
+                movement_type="OPENING_STOCK",
+                entered_qty=open_qty,
+                entered_uom=product.base_uom,
+                uom_factor=Decimal("1.000000"),
+                quantity_delta=open_qty,
+                unit_cost=open_cost,
+                total_cost=open_val,
+                balance_qty_after=open_qty,
+                wac_after=open_cost,
+                balance_value_after=open_val,
+                reference_type="OPENING_STOCK",
+                reference_id=product.id,
+                reference_number=ref_no,
+                notes=f"Opening stock captured during product creation (effective {eff_date.isoformat()})",
+                created_by_user_id=current_user.id,
+            )
+            db.add(movement)
+            db.flush()
+
+            if open_val > _ZERO_VALUE:
+                post_opening_stock_journal(
+                    db,
+                    movement_id=movement.id,
+                    product_sku=product.sku,
+                    product_name=product.name,
+                    effective_date=eff_date,
+                    total_value=open_val,
+                    reference_number=ref_no,
+                    user_id=current_user.id,
+                )
+        else:
+            db.add(
+                InventoryBalance(
+                    product_id=product.id,
+                    quantity_on_hand=_ZERO_QTY,
+                    reserved_quantity=_ZERO_QTY,
+                    weighted_avg_cost=_ZERO_PRICE,
+                    total_inventory_value=_ZERO_VALUE,
+                )
+            )
 
     db.flush()
     db.refresh(product)

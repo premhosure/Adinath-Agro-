@@ -254,6 +254,92 @@ def post_delivery_cogs_journal(
     )
 
 
+def post_opening_stock_journal(
+    db: Session,
+    *,
+    movement_id: uuid.UUID,
+    product_sku: str,
+    product_name: str,
+    effective_date: date,
+    total_value: Decimal,
+    reference_number: str,
+    user_id: uuid.UUID,
+) -> JournalEntry | None:
+    """Post Inventory (Debit) vs Owner Capital / Opening Balance Equity (Credit) for initial stock."""
+    amount = _q2(total_value)
+    if amount <= _ZERO:
+        return None
+
+    accounts = _require_accounts_by_code(db, ["1200", "3100"])
+    return create_journal_internal(
+        db,
+        entry_date=effective_date,
+        description=f"Opening Stock {reference_number} for {product_sku} ({product_name})",
+        source_type="OPENING_STOCK",
+        source_id=movement_id,
+        reference_number=reference_number,
+        lines=[
+            JournalLineInput(
+                account_id=accounts["1200"].id,
+                description=f"Opening stock asset {product_sku}",
+                debit_amount=amount,
+            ),
+            JournalLineInput(
+                account_id=accounts["3100"].id,
+                description=f"Opening stock equity offset {product_sku}",
+                credit_amount=amount,
+            ),
+        ],
+        user_id=user_id,
+        post_immediately=True,
+    )
+
+
+def post_stock_adjustment_journal(
+    db: Session,
+    *,
+    adjustment_id: uuid.UUID,
+    adjustment_number: str,
+    adjustment_type: str,
+    effective_date: date,
+    total_value: Decimal,
+    product_sku: str,
+    reason: str,
+    user_id: uuid.UUID,
+) -> JournalEntry | None:
+    """Post balanced Inventory vs Inventory Write-Off & Spoilage (5190) journal on adjustment approval."""
+    amount = _q2(total_value)
+    if amount <= _ZERO:
+        return None
+
+    accounts = _require_accounts_by_code(db, ["1200", "5190"])
+    if adjustment_type == "ADJUSTMENT_IN":
+        debit_acc = accounts["1200"]
+        credit_acc = accounts["5190"]
+        d_desc = f"Stock increase {adjustment_number} ({product_sku})"
+        c_desc = f"Adjustment gain/recovery {adjustment_number}: {reason[:80]}"
+    else:
+        debit_acc = accounts["5190"]
+        credit_acc = accounts["1200"]
+        d_desc = f"Stock write-off/reduction {adjustment_number}: {reason[:80]}"
+        c_desc = f"Inventory reduced via {adjustment_number} ({product_sku})"
+
+    return create_journal_internal(
+        db,
+        entry_date=effective_date,
+        description=f"Stock Adjustment {adjustment_number} ({product_sku})",
+        source_type="STOCK_ADJUSTMENT",
+        source_id=adjustment_id,
+        reference_number=adjustment_number,
+        lines=[
+            JournalLineInput(account_id=debit_acc.id, description=d_desc, debit_amount=amount),
+            JournalLineInput(account_id=credit_acc.id, description=c_desc, credit_amount=amount),
+        ],
+        user_id=user_id,
+        post_immediately=True,
+    )
+
+
 def post_customer_receipt_journal(
     db: Session,
     *,

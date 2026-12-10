@@ -49,6 +49,7 @@ export default function PurchaseOrderModal({
   suppliers,
   products,
   po = null,
+  prefill = null,
 }) {
   const isEditing = Boolean(po);
   const activeSuppliers = suppliers.filter((s) => s.is_active);
@@ -83,6 +84,26 @@ export default function PurchaseOrderModal({
           is_tax_inclusive: Boolean(item.is_tax_inclusive),
         }))
       );
+    } else if (prefill && prefill.productId) {
+      const targetProd = activeProducts.find((p) => p.id === prefill.productId) || activeProducts[0] || null;
+      const targetSup =
+        (prefill.supplierId && activeSuppliers.find((s) => s.id === prefill.supplierId)) ||
+        activeSuppliers[0] ||
+        null;
+      setSupplierId(targetSup?.id || "");
+      setPoDate(new Date().toISOString().slice(0, 10));
+      setExpectedDate("");
+      setPaymentTerms(targetSup?.payment_terms || "");
+      setNotes("Created from Low Stock replenishment shortcut");
+      if (targetProd) {
+        const line = createLine(activeProducts, targetProd);
+        if (prefill.suggestedQty && Number(prefill.suggestedQty) > 0) {
+          line.ordered_qty = String(prefill.suggestedQty);
+        }
+        setLines([line]);
+      } else {
+        setLines([]);
+      }
     } else {
       const defSup = activeSuppliers[0];
       setSupplierId(defSup?.id || "");
@@ -92,7 +113,7 @@ export default function PurchaseOrderModal({
       setNotes("");
       setLines(activeProducts.length > 0 ? [createLine(activeProducts)] : []);
     }
-  }, [isOpen, po]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isOpen, po, prefill]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!isOpen) return null;
 

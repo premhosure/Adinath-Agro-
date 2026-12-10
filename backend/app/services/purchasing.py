@@ -842,6 +842,61 @@ def cancel_purchase_order(
     return serialize_po(po)
 
 
+def delete_draft_purchase_order(
+    db: Session,
+    *,
+    po_id: uuid.UUID,
+    current_user: User,
+) -> None:
+    """Allow deleting unapproved DRAFT purchase orders while blocking APPROVED/received POs."""
+    po = PurchasingRepository.get_po_for_update(db, po_id)
+    if po is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Purchase order not found.")
+    if po.status != "DRAFT":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Purchase order in status '{po.status}' cannot be deleted. Cancel or keep approved records.",
+        )
+    if any(item.received_base_qty > _ZERO_Q3 for item in po.items) or (
+        db.scalar(select(GoodsReceiptNote.id).where(GoodsReceiptNote.purchase_order_id == po.id).limit(1))
+        is not None
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Purchase order with goods receipts cannot be deleted.",
+        )
+
+    before = {
+        "po_number": po.po_number,
+        "supplier_id": str(po.supplier_id),
+        "grand_total": str(po.grand_total),
+    }
+    price_hist = list(
+        db.scalars(
+            select(SupplierPriceHistory).where(
+                SupplierPriceHistory.source_type == "PO",
+                SupplierPriceHistory.source_id == po.id,
+            )
+        ).all()
+    )
+    for row in price_hist:
+        db.delete(row)
+    for item in list(po.items):
+        db.delete(item)
+    db.flush()
+    db.delete(po)
+    db.add(
+        AuditLog(
+            user_id=current_user.id,
+            action="PO_DRAFT_DELETED",
+            entity_type="purchase_orders",
+            entity_id=po_id,
+            before_data=before,
+        )
+    )
+    db.commit()
+
+
 def close_purchase_order(
     db: Session,
     *,

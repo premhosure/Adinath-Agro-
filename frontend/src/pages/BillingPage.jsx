@@ -336,9 +336,9 @@ export default function BillingPage() {
 
   const creditExceeded = Boolean(
     selectedCustomer &&
-      Number(selectedCustomer.credit_limit) > 0 &&
-      Number(selectedCustomer.outstanding_balance || 0) + preview.grandTotal >
-        Number(selectedCustomer.credit_limit)
+    Number(selectedCustomer.credit_limit) > 0 &&
+    Number(selectedCustomer.outstanding_balance || 0) + preview.grandTotal >
+    Number(selectedCustomer.credit_limit)
   );
 
   function handleSelectProductChange(productId) {
@@ -544,8 +544,8 @@ export default function BillingPage() {
       setSuccessMsg(
         postImmediately
           ? `Posted invoice ${savedInvoice.invoice_number} (Grand Total: ${formatCurrency(
-              savedInvoice.grand_total
-            )}).`
+            savedInvoice.grand_total
+          )}).`
           : `Saved draft invoice ${savedInvoice.invoice_number}.`
       );
       resetInvoiceBuilder();
@@ -900,7 +900,10 @@ export default function BillingPage() {
                       <option value="">Select product...</option>
                       {productCatalog.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.name} ({p.sku}) — Stock: {formatQuantity(p.quantity_on_hand)} {p.base_uom}
+                          {p.name} ({p.sku}) — Sellable: {formatQuantity(p.sellable_quantity ?? p.quantity_on_hand)} {p.base_uom}
+                          {Number(p.expired_quantity || 0) > 0
+                            ? ` (Expired ${formatQuantity(p.expired_quantity)} blocked)`
+                            : ""}
                         </option>
                       ))}
                     </select>
@@ -1950,9 +1953,8 @@ export default function BillingPage() {
                 label: "Settlement",
                 render: (r) => (
                   <span
-                    className={`badge ${
-                      r.settlement_status === "CONFIRMED" ? "badge-success" : "badge-warn"
-                    }`}
+                    className={`badge ${r.settlement_status === "CONFIRMED" ? "badge-success" : "badge-warn"
+                      }`}
                   >
                     {r.settlement_status}
                   </span>
@@ -2120,10 +2122,10 @@ export default function BillingPage() {
           onIssueRefund={
             canRefund && detailReturn.status === "POSTED" && Number(detailReturn.unsettled_amount) > 0
               ? () => {
-                  const target = detailReturn;
-                  setDetailReturn(null);
-                  setRefundReturn(target);
-                }
+                const target = detailReturn;
+                setDetailReturn(null);
+                setRefundReturn(target);
+              }
               : null
           }
         />

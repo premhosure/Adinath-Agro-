@@ -33,6 +33,7 @@ from app.services.purchasing import (
     close_purchase_order,
     create_purchase_order,
     create_supplier,
+    delete_draft_purchase_order,
     get_grn,
     get_purchase_order,
     get_supplier,
@@ -207,6 +208,19 @@ def edit_purchase_order(
     db: Annotated[Session, Depends(get_db)],
 ) -> PurchaseOrderResponse:
     return update_purchase_order(db, po_id=po_id, payload=payload, current_user=current_user)
+
+
+@router.delete(
+    "/purchase-orders/{po_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete draft PO",
+)
+def delete_draft_po_route(
+    po_id: uuid.UUID,
+    current_user: Annotated[User, Depends(require_permission("purchasing", "create"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> None:
+    delete_draft_purchase_order(db, po_id=po_id, current_user=current_user)
 
 
 @router.post("/purchase-orders/{po_id}/approve", response_model=PurchaseOrderResponse, summary="Approve PO")

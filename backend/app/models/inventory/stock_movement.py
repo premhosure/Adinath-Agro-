@@ -17,7 +17,7 @@ class StockMovement(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     __tablename__ = "stock_movements"
     __table_args__ = (
         CheckConstraint(
-            "movement_type IN ('GRN_RECEIPT', 'SALE_ISSUE', 'ADJUSTMENT_IN', 'ADJUSTMENT_OUT', 'RETURN_IN', 'RETURN_OUT', 'RETURN_QUARANTINE', 'RETURN_DAMAGED', 'RETURN_DISPOSED')",
+            "movement_type IN ('OPENING_STOCK', 'GRN_RECEIPT', 'SALE_ISSUE', 'ADJUSTMENT_IN', 'ADJUSTMENT_OUT', 'RETURN_IN', 'RETURN_OUT', 'RETURN_QUARANTINE', 'RETURN_DAMAGED', 'RETURN_DISPOSED')",
             name="valid_movement_type",
         ),
         CheckConstraint("entered_qty > 0", name="entered_qty_positive"),

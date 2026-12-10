@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   AlertCircle,
   Ban,
@@ -30,7 +31,9 @@ const PO_BADGES = {
 };
 
 export default function PurchasePage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [tab, setTab] = useState("orders");
+  const [poPrefill, setPoPrefill] = useState(null);
   const [error, setError] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
 
@@ -149,6 +152,27 @@ export default function PurchasePage() {
   useEffect(() => {
     loadMasterData();
   }, [loadMasterData]);
+
+  useEffect(() => {
+    const newPoFlag = searchParams.get("newPo");
+    const prodParam = searchParams.get("newPoProduct");
+    if (!newPoFlag && !prodParam) return;
+    if (allProducts.length === 0 && allSuppliers.length === 0) return;
+
+    setTab("orders");
+    setEditingPo(null);
+    setPoPrefill(
+      prodParam
+        ? {
+            productId: prodParam,
+            suggestedQty: searchParams.get("suggestedQty") || "1",
+            supplierId: searchParams.get("supplierId") || "",
+          }
+        : null
+    );
+    setPoModalOpen(true);
+    setSearchParams({}, { replace: true });
+  }, [searchParams, setSearchParams, allProducts.length, allSuppliers.length]);
 
   useEffect(() => {
     if (tab === "orders") loadPurchaseOrders();
@@ -681,11 +705,15 @@ export default function PurchasePage() {
 
       <PurchaseOrderModal
         isOpen={poModalOpen}
-        onClose={() => setPoModalOpen(false)}
+        onClose={() => {
+          setPoModalOpen(false);
+          setPoPrefill(null);
+        }}
         onSave={handleSavePo}
         suppliers={allSuppliers}
         products={allProducts}
         po={editingPo}
+        prefill={poPrefill}
       />
 
       <GrnModal

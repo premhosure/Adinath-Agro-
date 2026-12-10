@@ -41,6 +41,7 @@ from app.services.billing import (
     create_delivery,
     create_invoice,
     create_receipt,
+    delete_draft_invoice,
     get_customer,
     get_customer_history,
     get_invoice,
@@ -226,6 +227,15 @@ def update_draft_invoice_endpoint(
     db: Annotated[Session, Depends(get_db)],
 ) -> SalesInvoiceResponse:
     return update_draft_invoice(db, invoice_id=invoice_id, payload=payload, current_user=current_user)
+
+
+@router.delete("/invoices/{invoice_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_draft_invoice_endpoint(
+    invoice_id: uuid.UUID,
+    current_user: Annotated[User, Depends(require_permission("billing", "create"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> None:
+    delete_draft_invoice(db, invoice_id=invoice_id, current_user=current_user)
 
 
 @router.post("/invoices/{invoice_id}/post", response_model=SalesInvoiceResponse)

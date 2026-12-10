@@ -8,6 +8,7 @@ from app.api.routes.billing import router as billing_router
 from app.api.routes.dashboard import router as dashboard_router
 from app.api.routes.expenses import router as expenses_router
 from app.api.routes.health import router as health_router
+from app.api.routes.insights import router as insights_router
 from app.api.routes.inventory import router as inventory_router
 from app.api.routes.purchasing import router as purchasing_router
 from app.api.routes.sales_returns import router as sales_returns_router
@@ -22,3 +23,4 @@ api_router.include_router(accounting_router)
 api_router.include_router(billing_router)
 api_router.include_router(sales_returns_router)
 api_router.include_router(expenses_router)
+api_router.include_router(insights_router)

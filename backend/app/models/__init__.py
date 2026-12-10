@@ -60,6 +60,7 @@ from app.models.inventory import (
     ProductCategory,
     ProductUomConversion,
     SellingPriceHistory,
+    StockAdjustment,
     StockMovement,
 )
 from app.models.purchasing import (
@@ -119,6 +120,7 @@ __all__ = [
     "SalesReturnItem",
     "SellingPriceHistory",
     "ShopSettings",
+    "StockAdjustment",
     "StockMovement",
     "Supplier",
     "SupplierPriceHistory",
