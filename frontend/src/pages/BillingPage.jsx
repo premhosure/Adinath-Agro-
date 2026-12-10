@@ -1935,6 +1935,13 @@ export default function BillingPage() {
           <div className="card-header">
             <h2 className="card-title">Customer Receipts &amp; Offline Settlement Verification</h2>
             <div className="toolbar-group">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => navigate("/reports?tab=cash_bank&view=upi")}
+              >
+                Open UPI &amp; Settlement Register
+              </button>
               <select
                 className="select"
                 value={recModeFilter}

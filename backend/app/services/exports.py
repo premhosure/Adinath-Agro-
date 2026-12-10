@@ -17,6 +17,15 @@ from app.schemas.ledger import (
     SupplierLedgerOverviewResponse,
     SupplierStatementResponse,
 )
+from app.schemas.cash_bank import (
+    BankBookResponse,
+    BankReconciliationStatementResponse,
+    CashBookResponse,
+    DailyClosingPreviewResponse,
+    DailyClosingResponse,
+    PaymentSummaryResponse,
+    UpiRegisterResponse,
+)
 
 
 def _col_ref(col_idx: int) -> str:
@@ -956,4 +965,334 @@ def build_supplier_statement_pdf(stmt: SupplierStatementResponse, shop: ShopSett
                 (355, f"{g.total_received_value:,.2f}"),
                 (465, f"{g.unbilled_grni_value:,.2f}"),
             ])
+    return pdf.build()
+
+
+# ---------------------------------------------------------------------------
+# Cash Book, UPI Register, Bank Book, BRS, Daily Closing & Payment Summary Exports
+# ---------------------------------------------------------------------------
+
+
+def build_cash_book_excel(cb: CashBookResponse, shop: ShopSettings) -> bytes:
+    summary_rows: list[list[object]] = [
+        [shop.shop_name, "Daily Cash Book", f"GSTIN: {shop.gstin or 'N/A'}"],
+        ["Period", f"{cb.from_date.isoformat()} to {cb.to_date.isoformat()}", "GL 1010 Reconciled", cb.is_reconciled],
+        [],
+        ["Opening Cash", cb.opening_cash_balance, "Cash Receipts", cb.total_cash_receipts],
+        ["Cash Payments", cb.total_cash_payments, "Closing Cash", cb.closing_cash_balance],
+        ["GL 1010 Balance", cb.gl_1010_balance, "Variance", cb.gl_variance],
+    ]
+    entry_rows: list[list[object]] = [
+        ["Date", "Category", "Doc No", "Party / Counter", "Description", "Journal", "Receipt (Dr)", "Payment (Cr)", "Running Bal"]
+    ]
+    entry_rows.append([cb.from_date.isoformat(), "OPENING", "OPENING-BAL", "Cash in Hand (1010)", "Opening cash balance b/f", "", "", "", cb.opening_cash_balance])
+    for e in cb.entries:
+        entry_rows.append([
+            e.entry_date.isoformat(),
+            e.category_label,
+            e.document_number,
+            e.party_or_counter,
+            e.description,
+            e.journal_entry_number or "",
+            e.receipt_amount,
+            e.payment_amount,
+            e.running_balance,
+        ])
+    closing_idx = len(entry_rows) + 1
+    entry_rows.append([cb.to_date.isoformat(), "CLOSING", "CLOSING-BAL", "Cash in Hand (1010)", "Closing cash balance", "", cb.total_cash_receipts, cb.total_cash_payments, cb.closing_cash_balance])
+    return build_xlsx_workbook([
+        ("Summary", summary_rows, {1, 4, 5}),
+        ("Cash Book", entry_rows, {1, 2, closing_idx}),
+    ])
+
+
+def build_cash_book_pdf(cb: CashBookResponse, shop: ShopSettings) -> bytes:
+    title = f"{shop.shop_name} - Daily Cash Book"
+    sub = f"Period: {cb.from_date.isoformat()} to {cb.to_date.isoformat()} | GL 1010 Balance: Rs. {cb.gl_1010_balance:,.2f}"
+    pdf = _SimplePdfBuilder(footer_label=f"{shop.shop_name} | Cash Book")
+    pdf.banner(title, sub)
+    pdf.section("Cash Summary (Account 1010)")
+    pdf.row([(40, "Opening Cash"), (170, f"Rs. {cb.opening_cash_balance:,.2f}"), (310, "Total Cash Receipts"), (465, f"Rs. {cb.total_cash_receipts:,.2f}")])
+    pdf.row([(40, "Total Cash Payments"), (170, f"Rs. {cb.total_cash_payments:,.2f}"), (310, "Closing Cash"), (465, f"Rs. {cb.closing_cash_balance:,.2f}")], bold=True)
+
+    def _cont() -> None:
+        pdf.banner(f"{title} (Continued)", sub)
+        pdf.row([(40, "Date"), (98, "Doc No"), (176, "Category / Party"), (332, "Receipt"), (402, "Payment"), (472, "Balance")], bold=True)
+
+    pdf.set_continuation_header(_cont)
+    pdf.section("Cash Ledger Movements")
+    pdf.row([(40, "Date"), (98, "Doc No"), (176, "Category / Party"), (332, "Receipt"), (402, "Payment"), (472, "Balance")], bold=True)
+    pdf.row([(40, cb.from_date.isoformat()), (98, "OPENING"), (176, "Opening Cash Balance"), (332, "-"), (402, "-"), (472, f"{cb.opening_cash_balance:,.2f}")], bold=True)
+    for e in cb.entries:
+        pdf.row([
+            (40, e.entry_date.isoformat()),
+            (98, e.document_number[:14]),
+            (176, f"{e.category_label[:14]} - {e.party_or_counter[:14]}"),
+            (332, f"{e.receipt_amount:,.2f}"),
+            (402, f"{e.payment_amount:,.2f}"),
+            (472, f"{e.running_balance:,.2f}"),
+        ])
+    pdf.row([(40, cb.to_date.isoformat()), (98, "CLOSING"), (176, "Closing Cash Balance"), (332, f"{cb.total_cash_receipts:,.2f}"), (402, f"{cb.total_cash_payments:,.2f}"), (472, f"{cb.closing_cash_balance:,.2f}")], bold=True)
+    pdf.set_continuation_header(None)
+    return pdf.build()
+
+
+def build_upi_register_excel(upi: UpiRegisterResponse, shop: ShopSettings) -> bytes:
+    s = upi.summary
+    summary_rows: list[list[object]] = [
+        [shop.shop_name, "UPI Collection & Settlement Register", f"Period: {upi.from_date.isoformat()} to {upi.to_date.isoformat()}"],
+        [],
+        ["Confirmed Collections", s.confirmed_collections, "Pending Verification", s.pending_verification_collections],
+        ["UPI Outflows & Refunds", s.total_outflows, "Net UPI Flow", s.net_upi_flow],
+        ["Bank Matched", s.matched_to_bank_amount, "Unmatched", s.unmatched_amount],
+    ]
+    rows: list[list[object]] = [
+        ["Date", "Dir", "Source", "Doc No", "Party", "UTR / Ref", "Bank Account", "Amount", "Settlement", "Recon Status", "Matched Amt", "Stmt Refs"]
+    ]
+    for r in upi.items:
+        rows.append([
+            r.transaction_date.isoformat(), r.direction, r.source_type, r.document_number, r.party_name,
+            r.upi_reference or "", r.bank_account_name or "", r.amount, r.settlement_status,
+            r.reconciliation_status, r.matched_bank_amount, ", ".join(r.matched_statement_refs),
+        ])
+    return build_xlsx_workbook([("UPI Summary", summary_rows, {1}), ("UPI Register", rows, {1})])
+
+
+def build_upi_register_pdf(upi: UpiRegisterResponse, shop: ShopSettings) -> bytes:
+    s = upi.summary
+    title = f"{shop.shop_name} - UPI Collection Register"
+    sub = f"Period: {upi.from_date.isoformat()} to {upi.to_date.isoformat()} | Matched: Rs. {s.matched_to_bank_amount:,.2f} | Unmatched: Rs. {s.unmatched_amount:,.2f}"
+    pdf = _SimplePdfBuilder(footer_label=f"{shop.shop_name} | UPI Register")
+    pdf.banner(title, sub)
+    pdf.section("UPI Summary")
+    pdf.row([(40, "Confirmed Inflows"), (170, f"Rs. {s.confirmed_collections:,.2f}"), (310, "Pending Verification"), (465, f"Rs. {s.pending_verification_collections:,.2f}")])
+    pdf.row([(40, "UPI Outflows & Refunds"), (170, f"Rs. {s.total_outflows:,.2f}"), (310, "Net UPI Flow"), (465, f"Rs. {s.net_upi_flow:,.2f}")], bold=True)
+
+    def _cont() -> None:
+        pdf.banner(f"{title} (Continued)", sub)
+        pdf.row([(40, "Date"), (98, "Doc No"), (168, "Dir / Party"), (292, "UTR / Ref"), (392, "Amount"), (468, "Status / Recon")], bold=True)
+
+    pdf.set_continuation_header(_cont)
+    pdf.section("UPI Transactions")
+    pdf.row([(40, "Date"), (98, "Doc No"), (168, "Dir / Party"), (292, "UTR / Ref"), (392, "Amount"), (468, "Status / Recon")], bold=True)
+    for r in upi.items:
+        pdf.row([
+            (40, r.transaction_date.isoformat()),
+            (98, r.document_number[:13]),
+            (168, f"{r.direction[:3]} {r.party_name[:18]}"),
+            (292, (r.upi_reference or "-")[:18]),
+            (392, f"{r.amount:,.2f}"),
+            (468, f"{r.reconciliation_status[:14]}"),
+        ])
+    pdf.set_continuation_header(None)
+    return pdf.build()
+
+
+def build_bank_book_excel(bb: BankBookResponse, shop: ShopSettings) -> bytes:
+    acct_title = bb.bank_account.account_name if bb.bank_account else "All Bank Accounts (Consolidated)"
+    summary_rows: list[list[object]] = [
+        [shop.shop_name, f"Bank Book - {acct_title}", f"Period: {bb.from_date.isoformat()} to {bb.to_date.isoformat()}"],
+        ["Opening Balance", bb.opening_balance, "Total Deposits", bb.total_deposits],
+        ["Total Withdrawals", bb.total_withdrawals, "Closing Balance", bb.closing_balance],
+        ["GL Bank Balance", bb.gl_bank_balance, "Variance", bb.gl_variance],
+    ]
+    rows: list[list[object]] = [
+        ["Date", "Bank Account", "Type", "Ref / Doc", "Counter / Desc", "Journal", "Deposit (Dr)", "Withdrawal (Cr)", "Running Bal", "Recon Status"]
+    ]
+    for e in bb.entries:
+        rows.append([
+            e.entry_date.isoformat(), e.bank_account_name, e.transaction_type, e.document_or_ref,
+            e.description, e.journal_entry_number or "", e.deposit_amount, e.withdrawal_amount,
+            e.running_balance, e.reconciliation_status,
+        ])
+    return build_xlsx_workbook([("Summary", summary_rows, {1}), ("Bank Book", rows, {1})])
+
+
+def build_bank_book_pdf(bb: BankBookResponse, shop: ShopSettings) -> bytes:
+    acct_title = bb.bank_account.account_name if bb.bank_account else "Consolidated Bank Book"
+    title = f"{shop.shop_name} - {acct_title}"
+    sub = f"Period: {bb.from_date.isoformat()} to {bb.to_date.isoformat()} | Closing: Rs. {bb.closing_balance:,.2f}"
+    pdf = _SimplePdfBuilder(footer_label=f"{shop.shop_name} | Bank Book")
+    pdf.banner(title, sub)
+    pdf.section("Bank Book Summary")
+    pdf.row([(40, "Opening Balance"), (170, f"Rs. {bb.opening_balance:,.2f}"), (310, "Deposits (Inflows)"), (465, f"Rs. {bb.total_deposits:,.2f}")])
+    pdf.row([(40, "Withdrawals (Outflows)"), (170, f"Rs. {bb.total_withdrawals:,.2f}"), (310, "Closing Balance"), (465, f"Rs. {bb.closing_balance:,.2f}")], bold=True)
+
+    def _cont() -> None:
+        pdf.banner(f"{title} (Continued)", sub)
+        pdf.row([(40, "Date"), (98, "Account / Type"), (218, "Description"), (332, "Deposit"), (402, "Withdrawal"), (478, "Balance")], bold=True)
+
+    pdf.set_continuation_header(_cont)
+    pdf.section("Bank Book Ledger")
+    pdf.row([(40, "Date"), (98, "Account / Type"), (218, "Description"), (332, "Deposit"), (402, "Withdrawal"), (478, "Balance")], bold=True)
+    for e in bb.entries:
+        pdf.row([
+            (40, e.entry_date.isoformat()),
+            (98, f"{e.bank_account_name[:12]} {e.transaction_type[:6]}"),
+            (218, e.description[:22]),
+            (332, f"{e.deposit_amount:,.2f}"),
+            (402, f"{e.withdrawal_amount:,.2f}"),
+            (478, f"{e.running_balance:,.2f}"),
+        ])
+    pdf.set_continuation_header(None)
+    return pdf.build()
+
+
+def build_brs_excel(brs: BankReconciliationStatementResponse, shop: ShopSettings) -> bytes:
+    summary_rows: list[list[object]] = [
+        [shop.shop_name, "Bank Reconciliation Statement (BRS)", f"{brs.bank_account.account_name} ({brs.bank_account.masked_account_number or ''})"],
+        ["As of Date", brs.as_of_date.isoformat(), "Bank", brs.bank_account.bank_name],
+        [],
+        ["ERP Book Closing Balance", brs.book_closing_balance],
+        ["Less: Unreconciled Book Deposits (Not in Bank)", brs.unreconciled_book_deposits],
+        ["Add: Unreconciled Book Withdrawals (Not Cleared)", brs.unreconciled_book_withdrawals],
+        ["Add: Unmatched Bank Statement Credits", brs.unmatched_statement_credits],
+        ["Less: Unmatched Bank Statement Debits / Fees", brs.unmatched_statement_debits],
+        ["Derived Reconciled Bank Balance", brs.derived_reconciled_balance],
+        ["Statement Closing Balance", brs.statement_closing_balance or "N/A"],
+        ["Difference Against Statement", brs.difference_against_statement or Decimal("0.00")],
+    ]
+    line_rows: list[list[object]] = [
+        ["Batch", "Line", "Date", "Description", "UTR / Ref", "Debit", "Credit", "Status", "Matched Amt", "Remaining", "Matched To"]
+    ]
+    for ln in brs.lines:
+        matched_to = "; ".join(f"{m.document_number} ({m.matched_amount})" for m in ln.matches)
+        line_rows.append([
+            ln.import_batch_number, ln.line_number, ln.transaction_date.isoformat(), ln.description,
+            ln.upi_utr or ln.reference_number or "", ln.debit_amount, ln.credit_amount,
+            ln.match_status, ln.matched_amount, ln.remaining_amount, matched_to,
+        ])
+    return build_xlsx_workbook([("BRS Summary", summary_rows, {1, 9, 11}), ("Statement Lines", line_rows, {1})])
+
+
+def build_brs_pdf(brs: BankReconciliationStatementResponse, shop: ShopSettings) -> bytes:
+    title = f"{shop.shop_name} - Bank Reconciliation Statement"
+    sub = f"{brs.bank_account.account_name} ({brs.bank_account.masked_account_number or 'Masked'}) | As of {brs.as_of_date.isoformat()}"
+    pdf = _SimplePdfBuilder(footer_label=f"{shop.shop_name} | BRS")
+    pdf.banner(title, sub)
+    pdf.section("Reconciliation Summary")
+    pdf.row([(40, "Particulars"), (430, "Amount (Rs.)")], bold=True)
+    pdf.row([(40, "Closing Balance as per ERP Bank Book"), (430, f"{brs.book_closing_balance:,.2f}")])
+    pdf.row([(40, "Less: Book Deposits / Receipts awaiting Bank clearance"), (430, f"-{brs.unreconciled_book_deposits:,.2f}")])
+    pdf.row([(40, "Add: Book Withdrawals / Cheques awaiting Bank debit"), (430, f"+{brs.unreconciled_book_withdrawals:,.2f}")])
+    pdf.row([(40, "Add: Unmatched Bank Statement Credits"), (430, f"+{brs.unmatched_statement_credits:,.2f}")])
+    pdf.row([(40, "Less: Unmatched Bank Statement Debits / Charges"), (430, f"-{brs.unmatched_statement_debits:,.2f}")])
+    pdf.row([(40, "Derived Reconciled Bank Balance"), (430, f"{brs.derived_reconciled_balance:,.2f}")], bold=True)
+    if brs.statement_closing_balance is not None:
+        pdf.row([(40, "Imported Bank Statement Closing Balance"), (430, f"{brs.statement_closing_balance:,.2f}")])
+        pdf.row([(40, "Unexplained Statement Difference"), (430, f"{(brs.difference_against_statement or Decimal('0.00')):,.2f}")], bold=True)
+
+    def _cont() -> None:
+        pdf.banner(f"{title} (Continued)", sub)
+        pdf.row([(40, "Date"), (98, "Batch#L"), (156, "Description"), (312, "Debit"), (380, "Credit"), (455, "Match Status")], bold=True)
+
+    pdf.set_continuation_header(_cont)
+    pdf.section("Statement Lines & Match Status")
+    pdf.row([(40, "Date"), (98, "Batch#L"), (156, "Description"), (312, "Debit"), (380, "Credit"), (455, "Match Status")], bold=True)
+    for ln in brs.lines:
+        pdf.row([
+            (40, ln.transaction_date.isoformat()),
+            (98, f"{ln.import_batch_number}#{ln.line_number}"),
+            (156, ln.description[:28]),
+            (312, f"{ln.debit_amount:,.2f}"),
+            (380, f"{ln.credit_amount:,.2f}"),
+            (455, f"{ln.match_status} ({ln.matched_amount:,.2f})"),
+        ])
+    pdf.set_continuation_header(None)
+    return pdf.build()
+
+
+def build_daily_closing_excel(prev: DailyClosingPreviewResponse, shop: ShopSettings) -> bytes:
+    cl = prev.existing_closing
+    rows: list[list[object]] = [
+        [shop.shop_name, "Daily Cash, UPI & Bank Closing Report", f"Date: {prev.closing_date.isoformat()}"],
+        ["Status", cl.status if cl else "OPEN (PREVIEW)", "Closed By", cl.closed_by_name if cl else "Pending"],
+        [],
+        ["Cash Book Summary", "Amount", "UPI & Bank Summary", "Amount"],
+        ["Opening Cash Balance", prev.opening_cash_balance, "UPI Collected", prev.upi_collected_total],
+        ["Cash Receipts", prev.cash_receipts_total, "UPI Confirmed Settled", prev.upi_settled_total],
+        ["Cash Payments", prev.cash_payments_total, "UPI Pending Verification", prev.upi_pending_total],
+        ["Expected Closing Cash", prev.expected_closing_cash, "Bank Deposits", prev.bank_deposits_total],
+        ["Actual Cash Counted", cl.actual_cash_counted if cl else "Not Submitted", "Bank Withdrawals", prev.bank_withdrawals_total],
+        ["Cash Difference (Excess/Short)", cl.cash_difference if cl else Decimal("0.00"), "Adjustment Journal", cl.adjustment_journal_number if cl else ""],
+    ]
+    return build_xlsx_workbook([("Daily Closing", rows, {1, 4, 8, 10})])
+
+
+def build_daily_closing_pdf(prev: DailyClosingPreviewResponse, shop: ShopSettings) -> bytes:
+    cl = prev.existing_closing
+    pdf = _SimplePdfBuilder(footer_label=f"{shop.shop_name} | Daily Closing {prev.closing_date.isoformat()}")
+    pdf.banner(f"{shop.shop_name} - Daily Closing Report", f"Closing Date: {prev.closing_date.isoformat()} | Status: {cl.status if cl else 'PREVIEW (OPEN)'}")
+    pdf.section("1. Cash Drawer Summary (Account 1010)")
+    pdf.row([(40, "Opening Cash Balance"), (420, f"Rs. {prev.opening_cash_balance:,.2f}")])
+    pdf.row([(40, "Add: Daily Cash Receipts"), (420, f"Rs. {prev.cash_receipts_total:,.2f}")])
+    pdf.row([(40, "Less: Daily Cash Payments"), (420, f"-Rs. {prev.cash_payments_total:,.2f}")])
+    pdf.row([(40, "Expected Closing Cash"), (420, f"Rs. {prev.expected_closing_cash:,.2f}")], bold=True)
+    if cl is not None:
+        pdf.row([(40, "Actual Physical Cash Counted"), (420, f"Rs. {cl.actual_cash_counted:,.2f}")], bold=True)
+        pdf.row([(40, "Cash Variance (Counted - Expected)"), (420, f"Rs. {cl.cash_difference:,.2f}")], bold=True)
+        if cl.notes:
+            pdf.row([(40, f"Closing Notes: {cl.notes[:80]}")])
+    pdf.section("2. Daily UPI & Bank Activity")
+    pdf.row([(40, "UPI Collected"), (200, f"Rs. {prev.upi_collected_total:,.2f}"), (310, "UPI Pending"), (465, f"Rs. {prev.upi_pending_total:,.2f}")])
+    pdf.row([(40, "UPI Confirmed"), (200, f"Rs. {prev.upi_settled_total:,.2f}"), (310, "UPI Refunds"), (465, f"Rs. {prev.upi_refunds_total:,.2f}")])
+    pdf.row([(40, "Bank Deposits"), (200, f"Rs. {prev.bank_deposits_total:,.2f}"), (310, "Bank Withdrawals"), (465, f"Rs. {prev.bank_withdrawals_total:,.2f}")], bold=True)
+    return pdf.build()
+
+
+def build_payment_summary_excel(ps: PaymentSummaryResponse, shop: ShopSettings) -> bytes:
+    mode_rows: list[list[object]] = [["Payment Mode", "Customer Receipts", "Supplier Payments", "Operating Expenses", "Refunds", "Net Flow", "Tx Count"]]
+    for m in ps.by_mode:
+        mode_rows.append([m.payment_mode, m.receipts, m.supplier_payments, m.expenses, m.refunds, m.net_flow, m.tx_count])
+    cat_rows: list[list[object]] = [["Category", "Cash", "UPI", "Bank", "Cheque/Other", "Total", "Tx Count"]]
+    for c in ps.by_category:
+        cat_rows.append([c.category, c.cash_amount, c.upi_amount, c.bank_amount, c.cheque_other_amount, c.total_amount, c.tx_count])
+    daily_rows: list[list[object]] = [["Date", "Cash In", "Cash Out", "UPI In", "UPI Out", "Bank In", "Bank Out", "Receipts", "Supplier Pay", "Expenses", "Refunds", "Bank Transfers", "Net Flow"]]
+    for d in ps.daily_series:
+        daily_rows.append([
+            d.summary_date.isoformat(), d.cash_in, d.cash_out, d.upi_in, d.upi_out,
+            d.bank_in, d.bank_out, d.customer_receipts, d.supplier_payments,
+            d.expenses, d.refunds, d.bank_transfers, d.net_cash_upi_bank,
+        ])
+    monthly_rows: list[list[object]] = [["Month", "Cash Net", "UPI Net", "Bank Net", "Receipts", "Supplier Pay", "Expenses", "Refunds", "Bank Transfers"]]
+    for m in ps.monthly_series:
+        monthly_rows.append([
+            m.label, m.cash_net, m.upi_net, m.bank_net, m.customer_receipts,
+            m.supplier_payments, m.expenses, m.refunds, m.bank_transfers,
+        ])
+    return build_xlsx_workbook([
+        ("By Mode", mode_rows, {1}),
+        ("By Category", cat_rows, {1}),
+        ("Daily Summary", daily_rows, {1}),
+        ("Monthly Summary", monthly_rows, {1}),
+    ])
+
+
+def build_payment_summary_pdf(ps: PaymentSummaryResponse, shop: ShopSettings) -> bytes:
+    title = f"{shop.shop_name} - Payment Mode Summary"
+    sub = f"Period: {ps.from_date.isoformat()} to {ps.to_date.isoformat()}"
+    pdf = _SimplePdfBuilder(footer_label=f"{shop.shop_name} | Payment Summary")
+    pdf.banner(title, sub)
+    pdf.section("1. Summary by Payment Mode")
+    pdf.row([(40, "Mode"), (125, "Receipts"), (215, "Sup. Pay"), (305, "Expenses"), (395, "Refunds"), (480, "Net Flow")], bold=True)
+    for m in ps.by_mode:
+        pdf.row([
+            (40, m.payment_mode),
+            (125, f"{m.receipts:,.2f}"),
+            (215, f"{m.supplier_payments:,.2f}"),
+            (305, f"{m.expenses:,.2f}"),
+            (395, f"{m.refunds:,.2f}"),
+            (480, f"{m.net_flow:,.2f}"),
+        ])
+    pdf.section("2. Monthly Trends")
+    pdf.row([(40, "Month"), (125, "Cash Net"), (215, "UPI Net"), (305, "Bank Net"), (395, "Receipts"), (480, "Transfers")], bold=True)
+    for m in ps.monthly_series:
+        pdf.row([
+            (40, m.label),
+            (125, f"{m.cash_net:,.2f}"),
+            (215, f"{m.upi_net:,.2f}"),
+            (305, f"{m.bank_net:,.2f}"),
+            (395, f"{m.customer_receipts:,.2f}"),
+            (480, f"{m.bank_transfers:,.2f}"),
+        ])
     return pdf.build()

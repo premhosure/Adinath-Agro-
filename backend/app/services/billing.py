@@ -10,6 +10,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.models.accounting import BankAccount, BankTransaction
 from app.models.auth import User
 from app.models.billing import (
     Customer,
@@ -30,10 +31,12 @@ from app.models.inventory import (
     ProductBatch,
     StockMovement,
 )
+from app.repositories.accounting import AccountingRepository
 from app.repositories.billing import BillingRepository
 from app.repositories.inventory import InventoryRepository
 from app.schemas.billing import (
     BillingProductSearchItem,
+    ConfirmReceiptSettlementRequest,
     CustomerCreate,
     CustomerHistoryResponse,
     CustomerListResponse,
@@ -2114,6 +2117,8 @@ def serialize_receipt(rec: CustomerReceipt) -> CustomerReceiptResponse:
         customer_name=rec.customer.name if rec.customer else "",
         receipt_date=rec.receipt_date,
         payment_mode=rec.payment_mode,
+        bank_account_id=rec.bank_account_id,
+        bank_account_name=rec.bank_account.account_name if rec.bank_account else None,
         reference_number=rec.reference_number,
         settlement_status=rec.settlement_status,
         is_offline_entry=rec.is_offline_entry,
@@ -2288,11 +2293,21 @@ def _create_receipt_internal(
     now = datetime.now(timezone.utc)
     unallocated_amt = _q2(total_amt - alloc_total)
 
+    bank_acc: BankAccount | None = None
+    if payload.payment_mode != "CASH" and payload.bank_account_id is not None:
+        bank_acc = AccountingRepository.get_bank_account_for_update(db, payload.bank_account_id)
+        if bank_acc is None or not bank_acc.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Selected bank account not found or inactive.",
+            )
+
     receipt = CustomerReceipt(
         receipt_number=receipt_number,
         customer_id=customer.id,
         receipt_date=receipt_date,
         payment_mode=payload.payment_mode,
+        bank_account_id=bank_acc.id if bank_acc else None,
         reference_number=(
             payload.reference_number.strip()
             if payload.reference_number and payload.reference_number.strip()
@@ -2343,9 +2358,29 @@ def _create_receipt_internal(
             unallocated_amount=receipt.unallocated_amount,
             customer_name=customer.name,
             user_id=current_user.id,
+            bank_gl_account_id=bank_acc.gl_account_id if bank_acc else None,
         )
         if journal is not None:
             receipt.journal_entry_id = journal.id
+        if bank_acc is not None:
+            bank_acc.current_balance = _q2(bank_acc.current_balance + total_amt)
+            counter_acc = AccountingRepository.get_account_by_code(
+                db, "1100" if alloc_total > _ZERO_Q2 else "2200"
+            )
+            db.add(
+                BankTransaction(
+                    bank_account_id=bank_acc.id,
+                    transaction_date=receipt.receipt_date,
+                    transaction_type="DEPOSIT",
+                    transfer_direction="IN",
+                    amount=total_amt,
+                    counter_account_id=counter_acc.id,  # type: ignore[union-attr]
+                    reference_number=receipt.reference_number or receipt.receipt_number,
+                    description=f"{receipt.payment_mode} receipt {receipt.receipt_number} ({customer.name})",
+                    journal_entry_id=receipt.journal_entry_id,
+                    created_by_user_id=current_user.id,
+                )
+            )
 
     db.add(
         AuditLog(
@@ -2479,6 +2514,7 @@ def record_split_payment(
             customer_id=payload.customer_id,
             receipt_date=payload.receipt_date,
             payment_mode=leg.payment_mode,
+            bank_account_id=leg.bank_account_id,
             reference_number=leg.reference_number,
             is_offline_entry=leg.is_offline_entry,
             total_amount=leg.amount,
@@ -2508,6 +2544,7 @@ def confirm_receipt_settlement(
     *,
     receipt_id: uuid.UUID,
     current_user: User,
+    payload: ConfirmReceiptSettlementRequest | None = None,
 ) -> CustomerReceiptResponse:
     if not _has_permission(db, current_user, "billing", "confirm_settlement"):
         raise HTTPException(
@@ -2523,6 +2560,22 @@ def confirm_receipt_settlement(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Receipt {receipt.receipt_number} is already confirmed.",
         )
+
+    target_bank_id = (payload.bank_account_id if payload and payload.bank_account_id else receipt.bank_account_id)
+    bank_acc: BankAccount | None = None
+    if receipt.payment_mode != "CASH" and target_bank_id is not None:
+        bank_acc = AccountingRepository.get_bank_account_for_update(db, target_bank_id)
+        if bank_acc is None or not bank_acc.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Selected bank account not found or inactive.",
+            )
+        receipt.bank_account_id = bank_acc.id
+
+    if payload and payload.reference_number and payload.reference_number.strip():
+        receipt.reference_number = payload.reference_number.strip()
+    if payload and payload.settlement_date is not None:
+        receipt.receipt_date = payload.settlement_date
 
     for alloc in receipt.allocations:
         inv = BillingRepository.get_invoice_for_update(db, alloc.invoice_id)
@@ -2551,9 +2604,29 @@ def confirm_receipt_settlement(
         unallocated_amount=receipt.unallocated_amount,
         customer_name=receipt.customer.name if receipt.customer else "",
         user_id=current_user.id,
+        bank_gl_account_id=bank_acc.gl_account_id if bank_acc else None,
     )
     if journal is not None:
         receipt.journal_entry_id = journal.id
+    if bank_acc is not None:
+        bank_acc.current_balance = _q2(bank_acc.current_balance + _q2(receipt.total_amount))
+        counter_acc = AccountingRepository.get_account_by_code(
+            db, "1100" if receipt.allocated_amount > _ZERO_Q2 else "2200"
+        )
+        db.add(
+            BankTransaction(
+                bank_account_id=bank_acc.id,
+                transaction_date=receipt.receipt_date,
+                transaction_type="DEPOSIT",
+                transfer_direction="IN",
+                amount=_q2(receipt.total_amount),
+                counter_account_id=counter_acc.id,  # type: ignore[union-attr]
+                reference_number=receipt.reference_number or receipt.receipt_number,
+                description=f"{receipt.payment_mode} settlement {receipt.receipt_number}",
+                journal_entry_id=receipt.journal_entry_id,
+                created_by_user_id=current_user.id,
+            )
+        )
 
     db.add(
         AuditLog(

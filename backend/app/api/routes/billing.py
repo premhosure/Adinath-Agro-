@@ -4,7 +4,7 @@ from datetime import date
 from typing import Annotated
 import uuid
 
-from fastapi import APIRouter, Depends, Header, Query, status
+from fastapi import APIRouter, Body, Depends, Header, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_permission
@@ -12,6 +12,7 @@ from app.db.session import get_db
 from app.models.auth import User
 from app.schemas.billing import (
     BillingProductSearchItem,
+    ConfirmReceiptSettlementRequest,
     CustomerCreate,
     CustomerHistoryResponse,
     CustomerListResponse,
@@ -364,8 +365,9 @@ def confirm_receipt_settlement_endpoint(
     receipt_id: uuid.UUID,
     current_user: Annotated[User, Depends(require_permission("billing", "confirm_settlement"))],
     db: Annotated[Session, Depends(get_db)],
+    payload: ConfirmReceiptSettlementRequest | None = Body(default=None),
 ) -> CustomerReceiptResponse:
-    return confirm_receipt_settlement(db, receipt_id=receipt_id, current_user=current_user)
+    return confirm_receipt_settlement(db, receipt_id=receipt_id, current_user=current_user, payload=payload)
 
 
 @router.post("/receipts/{receipt_id}/allocate", response_model=CustomerReceiptResponse)

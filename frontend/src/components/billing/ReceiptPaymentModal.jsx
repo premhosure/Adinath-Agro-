@@ -1,20 +1,36 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertCircle, Plus, Trash2, X } from "lucide-react";
 import { apiRequest } from "../../api/client";
 import { formatCurrency } from "../../utils/formatters";
 
 export default function ReceiptPaymentModal({ invoice, onClose, onSaved }) {
   const [receiptDate, setReceiptDate] = useState(new Date().toISOString().slice(0, 10));
+  const [bankAccounts, setBankAccounts] = useState([]);
   const [legs, setLegs] = useState([
     {
       payment_mode: "CASH",
       amount: String(invoice?.outstanding_amount ?? "0.00"),
       reference_number: "",
+      bank_account_id: "",
       notes: "",
     },
   ]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    apiRequest("/api/cash-bank/bank-accounts")
+      .then((res) => {
+        if (!cancelled) setBankAccounts(res || []);
+      })
+      .catch(() => {
+        if (!cancelled) setBankAccounts([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const splitSum = legs.reduce((acc, l) => acc + Number(l.amount || 0), 0);
   const hasPendingMode = legs.some((l) => l.payment_mode === "UPI" || l.payment_mode === "CHEQUE");
@@ -27,6 +43,7 @@ export default function ReceiptPaymentModal({ invoice, onClose, onSaved }) {
         payment_mode: "UPI",
         amount: remaining > 0 ? remaining.toFixed(2) : "0.00",
         reference_number: "",
+        bank_account_id: "",
         notes: "",
       },
     ]);
@@ -69,6 +86,7 @@ export default function ReceiptPaymentModal({ invoice, onClose, onSaved }) {
             receipt_date: receiptDate,
             payment_mode: leg.payment_mode,
             reference_number: leg.reference_number.trim() || null,
+            bank_account_id: leg.payment_mode !== "CASH" && leg.bank_account_id ? leg.bank_account_id : null,
             total_amount: Number(leg.amount).toFixed(2),
             notes: leg.notes.trim() || null,
             idempotency_key: idemKey,
@@ -93,6 +111,7 @@ export default function ReceiptPaymentModal({ invoice, onClose, onSaved }) {
               payment_mode: leg.payment_mode,
               amount: Number(leg.amount).toFixed(2),
               reference_number: leg.reference_number.trim() || null,
+              bank_account_id: leg.payment_mode !== "CASH" && leg.bank_account_id ? leg.bank_account_id : null,
               notes: leg.notes.trim() || null,
             })),
           },
@@ -228,6 +247,23 @@ export default function ReceiptPaymentModal({ invoice, onClose, onSaved }) {
                     </div>
                   </div>
                 </div>
+                {leg.payment_mode !== "CASH" && bankAccounts.length > 0 && (
+                  <div className="field" style={{ marginTop: 8 }}>
+                    <label>Target Bank Account (Optional)</label>
+                    <select
+                      className="select"
+                      value={leg.bank_account_id}
+                      onChange={(e) => updateLeg(idx, "bank_account_id", e.target.value)}
+                    >
+                      <option value="">-- General Bank GL 1020 / Select at Settlement --</option>
+                      {bankAccounts.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.account_name} — {b.bank_name} ({b.masked_account_number || "XXXX"})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
             ))}
 

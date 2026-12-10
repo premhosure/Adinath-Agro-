@@ -352,6 +352,7 @@ def post_customer_receipt_journal(
     unallocated_amount: Decimal,
     customer_name: str,
     user_id: uuid.UUID,
+    bank_gl_account_id: uuid.UUID | None = None,
 ) -> JournalEntry | None:
     """Debit Cash/Bank; Credit Accounts Receivable (allocated) and Customer Advances (unallocated)."""
     total = _q2(total_amount)
@@ -360,19 +361,20 @@ def post_customer_receipt_journal(
     if total <= _ZERO:
         return None
 
-    cash_or_bank_code = "1010" if payment_mode == "CASH" else "1020"
-    debit_acc = AccountingRepository.get_account_by_code(db, cash_or_bank_code)
+    cash_acc = AccountingRepository.get_account_by_code(db, "1010")
+    bank_acc = AccountingRepository.get_account_by_code(db, "1020")
     ar_acc = AccountingRepository.get_account_by_code(db, "1100")
     adv_acc = AccountingRepository.get_account_by_code(db, "2200")
-    if debit_acc is None or ar_acc is None or adv_acc is None:
+    if cash_acc is None or bank_acc is None or ar_acc is None or adv_acc is None:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Required system accounts (1010/1020, 1100 AR, 2200 Customer Advances) are missing.",
         )
+    debit_acc_id = cash_acc.id if payment_mode == "CASH" else (bank_gl_account_id or bank_acc.id)
 
     lines: list[JournalLineInput] = [
         JournalLineInput(
-            account_id=debit_acc.id,
+            account_id=debit_acc_id,
             description=f"{payment_mode} receipt {receipt_number} from {customer_name}",
             debit_amount=total,
         )
@@ -1496,9 +1498,30 @@ def reverse_posted_journal(
     return serialize_journal(reversal)
 
 
+def _serialize_bank_account(bank: BankAccount) -> BankAccountResponse:
+    return BankAccountResponse(
+        id=bank.id,
+        account_name=bank.account_name,
+        bank_name=bank.bank_name,
+        account_type=bank.account_type,
+        masked_account_number=bank.masked_account_number,
+        ifsc_code=bank.ifsc_code,
+        branch=bank.branch,
+        upi_handle=bank.upi_handle,
+        gl_account_id=bank.gl_account_id,
+        gl_account_code=bank.gl_account.code if bank.gl_account else None,
+        gl_account_name=bank.gl_account.name if bank.gl_account else None,
+        opening_balance=bank.opening_balance,
+        opening_balance_date=bank.opening_balance_date,
+        current_balance=bank.current_balance,
+        is_active=bank.is_active,
+        created_at=bank.created_at,
+    )
+
+
 def list_bank_accounts(db: Session) -> list[BankAccountResponse]:
     rows = db.scalars(select(BankAccount).order_by(BankAccount.account_name.asc())).all()
-    return [BankAccountResponse.model_validate(r) for r in rows]
+    return [_serialize_bank_account(r) for r in rows]
 
 
 def create_bank_account(
@@ -1519,14 +1542,18 @@ def create_bank_account(
     elif AccountingRepository.get_account_by_id(db, gl_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="GL account not found.")
 
+    eff_open_date = payload.opening_balance_date or date.today()
     bank = BankAccount(
         account_name=payload.account_name,
         bank_name=payload.bank_name,
+        account_type=payload.account_type,
         masked_account_number=payload.masked_account_number,
         ifsc_code=payload.ifsc_code,
         branch=payload.branch,
+        upi_handle=payload.upi_handle.strip() if payload.upi_handle and payload.upi_handle.strip() else None,
         gl_account_id=gl_id,
         opening_balance=payload.opening_balance,
+        opening_balance_date=eff_open_date,
         current_balance=payload.opening_balance,
     )
     db.add(bank)
@@ -1544,7 +1571,7 @@ def create_bank_account(
         if equity_acc is not None:
             create_journal_internal(
                 db,
-                entry_date=date.today(),
+                entry_date=eff_open_date,
                 description=f"Opening bank balance for {bank.account_name}",
                 source_type="BANK",
                 source_id=bank.id,
@@ -1559,7 +1586,7 @@ def create_bank_account(
 
     db.commit()
     db.refresh(bank)
-    return BankAccountResponse.model_validate(bank)
+    return _serialize_bank_account(bank)
 
 
 def list_bank_transactions(
@@ -1572,7 +1599,7 @@ def list_bank_transactions(
     )
     if bank_account_id is not None:
         stmt = stmt.where(BankTransaction.bank_account_id == bank_account_id)
-    rows = db.scalars(stmt.limit(50)).all()
+    rows = db.scalars(stmt.limit(100)).all()
     return [
         BankTransactionResponse(
             id=r.id,
@@ -1580,6 +1607,8 @@ def list_bank_transactions(
             bank_account_name=r.bank_account.account_name if r.bank_account else "",
             transaction_date=r.transaction_date,
             transaction_type=r.transaction_type,
+            transfer_direction=r.transfer_direction,
+            paired_transaction_id=r.paired_transaction_id,
             amount=r.amount,
             counter_account_id=r.counter_account_id,
             counter_account_name=r.counter_account.name if r.counter_account else "",
@@ -1608,7 +1637,14 @@ def create_bank_transaction(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Counter account not found.")
 
     amt = _q2(payload.amount)
-    is_inflow = payload.transaction_type == "DEPOSIT"
+    if payload.transaction_type == "DEPOSIT":
+        direction = "IN"
+    elif payload.transaction_type == "TRANSFER" and payload.transfer_direction == "IN":
+        direction = "IN"
+    else:
+        direction = "OUT"
+
+    is_inflow = direction == "IN"
     if not is_inflow and bank.current_balance - amt < _ZERO:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -1633,6 +1669,7 @@ def create_bank_transaction(
         bank_account_id=bank.id,
         transaction_date=payload.transaction_date,
         transaction_type=payload.transaction_type,
+        transfer_direction=direction,
         amount=amt,
         counter_account_id=counter.id,
         reference_number=payload.reference_number.strip() if payload.reference_number else None,

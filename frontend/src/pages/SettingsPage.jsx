@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { AlertCircle, CheckCircle2, Eye, Plus, RotateCcw, Save, X } from "lucide-react";
 import { apiRequest } from "../api/client";
 import ConfirmDialog from "../components/ConfirmDialog";
@@ -6,6 +7,7 @@ import DataTable from "../components/DataTable";
 import { formatPrice } from "../utils/formatters";
 
 export default function SettingsPage() {
+  const navigate = useNavigate();
   const [tab, setTab] = useState("accounts");
   const [error, setError] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
@@ -69,8 +71,10 @@ export default function SettingsPage() {
   const [bankForm, setBankForm] = useState({
     account_name: "",
     bank_name: "",
+    account_type: "CURRENT",
     masked_account_number: "",
     ifsc_code: "",
+    upi_handle: "",
     opening_balance: "0.00",
   });
   const [bankTxnModal, setBankTxnModal] = useState(false);
@@ -231,8 +235,10 @@ export default function SettingsPage() {
       setBankForm({
         account_name: "",
         bank_name: "",
+        account_type: "CURRENT",
         masked_account_number: "",
         ifsc_code: "",
+        upi_handle: "",
         opening_balance: "0.00",
       });
       setSuccessMsg("Bank account created.");
@@ -778,6 +784,13 @@ export default function SettingsPage() {
               >
                 Record Transaction
               </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => navigate("/reports?tab=cash_bank&view=reconciliation")}
+              >
+                Open Cash, UPI &amp; Reconciliation
+              </button>
               <button type="button" className="btn btn-primary btn-sm" onClick={() => setBankModal(true)}>
                 <Plus size={14} /> Add Bank Account
               </button>
@@ -1072,9 +1085,20 @@ export default function SettingsPage() {
                   <label>Account Label *</label>
                   <input className="input" value={bankForm.account_name} onChange={(e) => setBankForm((f) => ({ ...f, account_name: e.target.value }))} placeholder="e.g. SBI Current Account" required />
                 </div>
-                <div className="field">
-                  <label>Bank Name *</label>
-                  <input className="input" value={bankForm.bank_name} onChange={(e) => setBankForm((f) => ({ ...f, bank_name: e.target.value }))} placeholder="State Bank of India" required />
+                <div className="form-grid-2">
+                  <div className="field">
+                    <label>Bank Name *</label>
+                    <input className="input" value={bankForm.bank_name} onChange={(e) => setBankForm((f) => ({ ...f, bank_name: e.target.value }))} placeholder="State Bank of India" required />
+                  </div>
+                  <div className="field">
+                    <label>Account Type</label>
+                    <select className="select" value={bankForm.account_type} onChange={(e) => setBankForm((f) => ({ ...f, account_type: e.target.value }))}>
+                      <option value="CURRENT">Current</option>
+                      <option value="SAVINGS">Savings</option>
+                      <option value="CC_OD">CC / Overdraft</option>
+                      <option value="UPI_MERCHANT">UPI Merchant</option>
+                    </select>
+                  </div>
                 </div>
                 <div className="form-grid-3">
                   <div className="field">
@@ -1089,6 +1113,10 @@ export default function SettingsPage() {
                     <label>Opening Balance (₹)</label>
                     <input type="number" step="0.01" min="0" className="input num" value={bankForm.opening_balance} onChange={(e) => setBankForm((f) => ({ ...f, opening_balance: e.target.value }))} />
                   </div>
+                </div>
+                <div className="field">
+                  <label>UPI Handle / VPA (optional)</label>
+                  <input className="input" value={bankForm.upi_handle} onChange={(e) => setBankForm((f) => ({ ...f, upi_handle: e.target.value }))} placeholder="e.g. adinathagro@sbi" />
                 </div>
               </div>
               <div className="modal-footer">

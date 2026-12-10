@@ -20,14 +20,23 @@ class BankAccount(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("char_length(btrim(account_name)) > 0", name="account_name_non_empty"),
         CheckConstraint("char_length(btrim(bank_name)) > 0", name="bank_name_non_empty"),
         CheckConstraint("opening_balance >= 0", name="opening_balance_non_negative"),
+        CheckConstraint(
+            "account_type IN ('CURRENT', 'SAVINGS', 'OD_CC', 'UPI_MERCHANT')",
+            name="valid_account_type",
+        ),
         Index("uq_bank_accounts_lower_name", text("lower(btrim(account_name))"), unique=True),
     )
 
     account_name: Mapped[str] = mapped_column(String(120), nullable=False)
     bank_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    account_type: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="CURRENT", server_default=text("'CURRENT'")
+    )
     masked_account_number: Mapped[str | None] = mapped_column(String(32), nullable=True)
     ifsc_code: Mapped[str | None] = mapped_column(String(16), nullable=True)
     branch: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    upi_handle: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    opening_balance_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     gl_account_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("accounts.id", ondelete="RESTRICT"),
@@ -65,6 +74,21 @@ class BankAccount(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         cleaned = value.strip().upper()
         return cleaned if cleaned else None
 
+    @validates("masked_account_number")
+    def _mask_acct(self, _key: str, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().replace(" ", "")
+        if not cleaned:
+            return None
+        if len(cleaned) <= 4:
+            return f"XXXX{cleaned}"
+        return ("X" * (len(cleaned) - 4)) + cleaned[-4:]
+
+    @validates("account_type")
+    def _upper_type(self, _key: str, value: str) -> str:
+        return value.strip().upper()
+
 
 class BankTransaction(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     """Bank deposit, withdrawal, transfer, or bank charge linked to GL journal entry."""
@@ -95,6 +119,12 @@ class BankTransaction(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     )
     reference_number: Mapped[str | None] = mapped_column(String(64), nullable=True)
     description: Mapped[str] = mapped_column(String(255), nullable=False)
+    transfer_direction: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    paired_transaction_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("bank_transactions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("journal_entries.id", ondelete="RESTRICT"),

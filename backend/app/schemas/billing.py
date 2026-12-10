@@ -400,6 +400,7 @@ class CustomerReceiptCreate(BaseModel):
     customer_id: uuid.UUID
     receipt_date: date | None = None
     payment_mode: Literal["CASH", "UPI", "BANK", "CHEQUE", "OTHER"]
+    bank_account_id: uuid.UUID | None = None
     reference_number: str | None = Field(default=None, max_length=64)
     is_offline_entry: bool | None = None
     total_amount: Decimal = Field(gt=Decimal("0"))
@@ -417,6 +418,7 @@ class CustomerReceiptCreate(BaseModel):
 
 class SplitPaymentLegInput(BaseModel):
     payment_mode: Literal["CASH", "UPI", "BANK", "CHEQUE", "OTHER"]
+    bank_account_id: uuid.UUID | None = None
     amount: Decimal = Field(gt=Decimal("0"))
     reference_number: str | None = Field(default=None, max_length=64)
     is_offline_entry: bool | None = None
@@ -429,6 +431,12 @@ class SplitPaymentCreate(BaseModel):
     receipt_date: date | None = None
     idempotency_key: str | None = Field(default=None, max_length=128)
     legs: list[SplitPaymentLegInput] = Field(min_length=1)
+
+
+class ConfirmReceiptSettlementRequest(BaseModel):
+    bank_account_id: uuid.UUID | None = None
+    reference_number: str | None = Field(default=None, max_length=64)
+    settlement_date: date | None = None
 
 
 class CustomerReceiptAllocateRequest(BaseModel):
@@ -451,6 +459,8 @@ class CustomerReceiptResponse(BaseModel):
     customer_name: str
     receipt_date: date
     payment_mode: str
+    bank_account_id: uuid.UUID | None = None
+    bank_account_name: str | None = None
     reference_number: str | None
     settlement_status: str
     is_offline_entry: bool

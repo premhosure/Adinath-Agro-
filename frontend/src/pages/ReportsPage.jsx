@@ -5,6 +5,7 @@ import { apiRequest } from "../api/client";
 import DataTable from "../components/DataTable";
 import CustomerLedgerPanel from "../components/ledgers/CustomerLedgerPanel";
 import SupplierLedgerPanel from "../components/ledgers/SupplierLedgerPanel";
+import CashBankWorkspace from "../components/cash_bank/CashBankWorkspace";
 import { formatPrice, formatQuantity } from "../utils/formatters";
 
 export default function ReportsPage() {
@@ -16,6 +17,7 @@ export default function ReportsPage() {
     "grn_register",
     "customer_ledger",
     "supplier_ledger",
+    "cash_bank",
   ]);
   const [tab, setTab] = useState(
     validTabs.has(initialTab) ? initialTab : "trial_balance"
@@ -101,6 +103,13 @@ export default function ReportsPage() {
         </button>
         <button
           type="button"
+          className={`tab-btn${tab === "cash_bank" ? " active" : ""}`}
+          onClick={() => handleSelectTab("cash_bank")}
+        >
+          Cash, UPI &amp; Bank
+        </button>
+        <button
+          type="button"
           className={`tab-btn${tab === "inventory_val" ? " active" : ""}`}
           onClick={() => handleSelectTab("inventory_val")}
         >
@@ -125,6 +134,8 @@ export default function ReportsPage() {
       {tab === "customer_ledger" && <CustomerLedgerPanel />}
 
       {tab === "supplier_ledger" && <SupplierLedgerPanel />}
+
+      {tab === "cash_bank" && <CashBankWorkspace />}
 
       {tab === "trial_balance" && (
         <div className="card">

@@ -93,6 +93,12 @@ PERMISSION_SPECS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("expenses", "approve", "Approve operating expense vouchers", ("owner", "admin", "manager")),
     ("expenses", "pay", "Record expense payments", ("owner", "admin", "manager", "accountant")),
     ("expenses", "reverse", "Reverse posted expense vouchers", ("owner", "admin", "manager", "accountant")),
+    ("cash_bank", "view", "View cash book, UPI register, bank book, and payment summaries", ("owner", "admin", "manager", "accountant", "staff")),
+    ("cash_bank", "manage", "Record bank transfers, deposits, withdrawals, and UPI confirmations", ("owner", "admin", "manager", "accountant")),
+    ("cash_bank", "reconcile", "Import bank statements and reconcile bank/UPI entries", ("owner", "admin", "manager", "accountant")),
+    ("cash_bank", "close", "Submit daily physical cash closing counts and summaries", ("owner", "admin", "manager", "accountant", "staff")),
+    ("cash_bank", "approve_closing", "Reopen closed cash days or post authorized cash variance adjustments", ("owner", "admin", "manager")),
+    ("cash_bank", "export", "Export Cash, UPI, Bank Book, BRS, Closing, and Payment Summary reports", ("owner", "admin", "manager", "accountant")),
 )
 
 DEFAULT_ROLE_PERMISSIONS: dict[str, set[str]] = {}
@@ -147,6 +153,7 @@ DEFAULT_SYSTEM_ACCOUNTS: tuple[tuple[str, str, str, str, str], ...] = (
     ("5290", "Vehicle Expenses", "EXPENSE", "DEBIT", "Fuel, servicing, and delivery vehicle upkeep"),
     ("5300", "Bank Charges", "EXPENSE", "DEBIT", "Bank transaction, NEFT, and POS charges"),
     ("5310", "Miscellaneous Expenses", "EXPENSE", "DEBIT", "Other sundry shop expenses"),
+    ("5320", "Cash Over / Short Adjustment", "EXPENSE", "DEBIT", "Authorized cash drawer shortage or overage variance adjustment"),
 )
 
 DEFAULT_EXPENSE_CATEGORIES: tuple[tuple[str, str, str, str], ...] = (

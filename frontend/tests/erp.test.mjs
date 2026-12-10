@@ -14,6 +14,12 @@ import {
 } from "../src/utils/formatters.js";
 import { buildVisiblePages } from "../src/utils/pagination.js";
 import {
+  CASH_DENOMINATIONS,
+  computeDenominationTotal,
+  getReconBadgeClass,
+  maskAccountDisplay,
+} from "../src/utils/cashBankHelpers.js";
+import {
   buildLedgerOverviewQueryParams,
   buildStatementQueryParams,
   formatSignedBalance,
@@ -172,4 +178,23 @@ test("ledgerHelpers format signed DR/CR balances, ageing badges, and FY/date que
       to_date: "2026-05-31",
     }
   );
+});
+
+test("cashBankHelpers compute denominations, badges, and masked account numbers", () => {
+  assert.equal(CASH_DENOMINATIONS.length, 9);
+  assert.equal(
+    computeDenominationTotal({ 500: 3, 200: 2, 50: 1, 10: 4, 5: 2 }),
+    2000
+  );
+  assert.equal(computeDenominationTotal({ 500: -2, 100: 1.9 }), 100);
+
+  assert.equal(getReconBadgeClass("MATCHED"), "badge-success");
+  assert.equal(getReconBadgeClass("PARTIAL"), "badge-warn");
+  assert.equal(getReconBadgeClass("PENDING_VERIFICATION"), "badge-warn");
+  assert.equal(getReconBadgeClass("UNMATCHED"), "badge-danger");
+  assert.equal(getReconBadgeClass("IGNORED"), "badge-neutral");
+
+  assert.equal(maskAccountDisplay("123456789012"), "XXXXXXXX9012");
+  assert.equal(maskAccountDisplay("1234"), "XXXX1234");
+  assert.equal(maskAccountDisplay(""), "—");
 });

@@ -66,6 +66,11 @@ class CustomerReceipt(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     receipt_date: Mapped[date] = mapped_column(Date, nullable=False)
     payment_mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    bank_account_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("bank_accounts.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
     reference_number: Mapped[str | None] = mapped_column(String(64), nullable=True)
     settlement_status: Mapped[str] = mapped_column(
         String(24), nullable=False, default="CONFIRMED", server_default=text("'CONFIRMED'")
@@ -100,6 +105,7 @@ class CustomerReceipt(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
     customer = relationship("Customer", lazy="joined")
+    bank_account = relationship("BankAccount", lazy="joined")
     journal_entry = relationship("JournalEntry", lazy="joined")
     allocations = relationship(
         "ReceiptAllocation",

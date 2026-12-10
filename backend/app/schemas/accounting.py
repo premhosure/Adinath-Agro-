@@ -138,26 +138,32 @@ class BankAccountCreate(BaseModel):
 
     account_name: str = Field(min_length=2, max_length=120)
     bank_name: str = Field(min_length=2, max_length=120)
+    account_type: Literal["CURRENT", "SAVINGS", "OD_CC", "UPI_MERCHANT"] = "CURRENT"
     masked_account_number: str | None = Field(default=None, max_length=32)
     ifsc_code: str | None = Field(default=None, max_length=16)
     branch: str | None = Field(default=None, max_length=120)
+    upi_handle: str | None = Field(default=None, max_length=120)
     gl_account_id: uuid.UUID | None = None
     opening_balance: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+    opening_balance_date: date | None = None
 
 
 class BankAccountResponse(BaseModel):
-    """Serialized bank account."""
-
-    model_config = ConfigDict(from_attributes=True)
+    """Serialized bank account with masked account details."""
 
     id: uuid.UUID
     account_name: str
     bank_name: str
+    account_type: str = "CURRENT"
     masked_account_number: str | None
     ifsc_code: str | None
     branch: str | None
+    upi_handle: str | None = None
     gl_account_id: uuid.UUID
+    gl_account_code: str | None = None
+    gl_account_name: str | None = None
     opening_balance: Decimal
+    opening_balance_date: date | None = None
     current_balance: Decimal
     is_active: bool
     created_at: datetime
@@ -168,6 +174,7 @@ class BankTransactionCreate(BaseModel):
 
     transaction_date: date
     transaction_type: Literal["DEPOSIT", "WITHDRAWAL", "FEE", "TRANSFER"]
+    transfer_direction: Literal["IN", "OUT"] | None = None
     amount: Decimal = Field(gt=Decimal("0"))
     counter_account_id: uuid.UUID
     reference_number: str | None = Field(default=None, max_length=64)
@@ -182,6 +189,8 @@ class BankTransactionResponse(BaseModel):
     bank_account_name: str
     transaction_date: date
     transaction_type: str
+    transfer_direction: str | None = None
+    paired_transaction_id: uuid.UUID | None = None
     amount: Decimal
     counter_account_id: uuid.UUID
     counter_account_name: str
