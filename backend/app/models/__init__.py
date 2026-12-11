@@ -25,6 +25,7 @@ from app.models.auth import (
     Role,
     RolePermission,
     User,
+    UserInvitation,
     UserMfaRecoveryCode,
     UserRole,
 )
@@ -51,6 +52,7 @@ from app.models.governance import (
     AccountingPeriod,
     ApprovalRequest,
     AuditLog,
+    DatabaseBackup,
     DocumentSequence,
     FiscalYear,
     IdempotencyKey,
@@ -99,6 +101,7 @@ __all__ = [
     "CustomerReceipt",
     "CustomerRefund",
     "DailyCashClosing",
+    "DatabaseBackup",
     "DocumentSequence",
     "Expense",
     "ExpenseCategory",
@@ -146,6 +149,7 @@ __all__ = [
     "SupplierPriceHistory",
     "SupplierProduct",
     "User",
+    "UserInvitation",
     "UserMfaRecoveryCode",
     "UserRole",
 ]

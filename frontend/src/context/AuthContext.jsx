@@ -45,25 +45,79 @@ export function AuthProvider({ children }) {
     return () => window.removeEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
   }, []);
 
-  const login = useCallback(async (usernameOrEmail, password) => {
+  const refreshUser = useCallback(async () => {
+    const me = await apiRequest("/api/auth/me");
+    setUser(me);
+    return me;
+  }, []);
+
+  const login = useCallback(async (usernameOrEmail, password, rememberDevice = false) => {
     const data = await apiRequest("/api/auth/login", {
       method: "POST",
       auth: false,
-      body: { username_or_email: usernameOrEmail, password },
+      body: {
+        username_or_email: usernameOrEmail,
+        password,
+        remember_device: Boolean(rememberDevice),
+      },
     });
-    setAuthTokens(data.access_token, data.refresh_token);
+    if (data?.mfa_required) {
+      return {
+        mfaRequired: true,
+        mfaToken: data.mfa_token,
+        mfaMethods: data.mfa_methods || ["totp", "recovery_code"],
+        rememberDevice: Boolean(data.remember_device ?? rememberDevice),
+      };
+    }
+    setAuthTokens(data.access_token, data.refresh_token, Boolean(rememberDevice));
     setUser(data.user);
-    return data.user;
+    return { mfaRequired: false, user: data.user };
   }, []);
 
-  const setupInitialOwner = useCallback(async (payload) => {
+  const verifyTotpLogin = useCallback(
+    async ({ mfaToken, code, useRecoveryCode = false, rememberDevice = false }) => {
+      const data = await apiRequest("/api/auth/login/verify-totp", {
+        method: "POST",
+        auth: false,
+        body: {
+          mfa_token: mfaToken,
+          code,
+          use_recovery_code: Boolean(useRecoveryCode),
+          remember_device: Boolean(rememberDevice),
+        },
+      });
+      setAuthTokens(data.access_token, data.refresh_token, Boolean(rememberDevice));
+      setUser(data.user);
+      return data.user;
+    },
+    []
+  );
+
+  const setupInitialOwner = useCallback(async (payload, { autoSignIn = false } = {}) => {
     const data = await apiRequest("/api/auth/setup", {
       method: "POST",
       auth: false,
       body: payload,
     });
-    setAuthTokens(data.access_token, data.refresh_token);
-    setUser(data.user);
+    if (autoSignIn) {
+      setAuthTokens(data.access_token, data.refresh_token, false);
+      setUser(data.user);
+    } else if (data?.access_token) {
+      // Redirect cleanly to login after setup by closing the temporary bootstrap session
+      try {
+        await apiRequest("/api/auth/logout", {
+          method: "POST",
+          auth: false,
+          headers: { Authorization: `Bearer ${data.access_token}` },
+          body: { refresh_token: data.refresh_token },
+          retryOn401: false,
+        });
+      } catch {
+        // Ignore cleanup failure
+      }
+      clearAuthTokens();
+      setUser(null);
+    }
     return data.user;
   }, []);
 
@@ -92,7 +146,9 @@ export function AuthProvider({ children }) {
         loading,
         isAuthenticated: Boolean(user),
         login,
+        verifyTotpLogin,
         setupInitialOwner,
+        refreshUser,
         logout,
       }}
     >

@@ -54,6 +54,12 @@ Thumbs.db
 *.sqlite3
 *.db
 *.log
+backups/
+**/backups/
+*.dump
+*.dump.enc
+*.sql
+*.sql.gz
 
 # Frontend dependencies & builds
 node_modules/

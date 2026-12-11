@@ -893,3 +893,258 @@ def test_supplier_ap_bills_grni_advances_purchase_returns_ageing_and_gl_reconcil
             params={"fiscal_year_id": str(fy.id)},
         )
         assert fy_res.status_code == 200
+
+
+def test_grn_bill_conversion_and_supplier_advance_idempotency_and_bank_account(
+    api_client: TestClient,
+    db_session: Session,
+) -> None:
+    """Verify UI Idempotency-Key flow for GRN -> Bill, duplicate guards, ₹50,000 BANK advance, BankAccount update, and allocation."""
+    owner, headers = _create_user(db_session, api_client, "owner")
+    _ = owner
+    suffix = uuid.uuid4().hex[:6].upper()
+    today_str = date.today().isoformat()
+
+    bank = api_client.post(
+        "/api/accounting/bank-accounts",
+        headers=headers,
+        json={
+            "account_name": f"Main SBI {suffix}",
+            "bank_name": "State Bank of India",
+            "account_type": "CURRENT",
+            "account_number": f"12345678{suffix[:4]}",
+            "opening_balance": "100000.00",
+        },
+    )
+    assert bank.status_code == 201, bank.text
+    bank_data = bank.json()
+
+    # Purchasing role/view bank accounts endpoint also returns configured bank accounts cleanly
+    p_banks = api_client.get("/api/purchasing/bank-accounts", headers=headers)
+    assert p_banks.status_code == 200, p_banks.text
+    assert any(b["id"] == bank_data["id"] for b in p_banks.json())
+
+    cat = api_client.post(
+        "/api/inventory/categories",
+        headers=headers,
+        json={"name": f"APFixCat-{suffix}"},
+    ).json()
+    prod = api_client.post(
+        "/api/inventory/products",
+        headers=headers,
+        json={
+            "sku": f"APF-{suffix}",
+            "name": f"AP Fix Herbicide {suffix}",
+            "category_id": cat["id"],
+            "base_uom": "NOS",
+            "gst_rate": "18.00",
+            "default_purchase_price": "500.0000",
+            "default_sale_price": "650.0000",
+        },
+    ).json()
+    sup = api_client.post(
+        "/api/purchasing/suppliers",
+        headers=headers,
+        json={"name": f"AP Fix Supplier {suffix}", "state_code": "29"},
+    ).json()
+
+    po = api_client.post(
+        "/api/purchasing/purchase-orders",
+        headers=headers,
+        json={
+            "supplier_id": sup["id"],
+            "order_date": today_str,
+            "items": [
+                {
+                    "product_id": prod["id"],
+                    "entered_uom": "NOS",
+                    "ordered_qty": "10",
+                    "unit_price": "500.00",
+                    "gst_rate": "18.00",
+                }
+            ],
+        },
+    ).json()
+    assert api_client.post(f"/api/purchasing/purchase-orders/{po['id']}/approve", headers=headers, json={}).status_code == 200
+
+    grn = api_client.post(
+        "/api/purchasing/grns",
+        headers=headers,
+        json={
+            "purchase_order_id": po["id"],
+            "receipt_date": today_str,
+            "supplier_invoice_no": f"VEND-GRN-{suffix}",
+            "items": [{"po_item_id": po["items"][0]["id"], "received_qty": "10"}],
+        },
+    ).json()
+    assert grn["status"] == "POSTED"
+
+    # Invalid due_date < bill_date rejected 422 cleanly
+    bad_dates = api_client.post(
+        f"/api/purchasing/grns/{grn['id']}/bill",
+        headers={**headers, "Idempotency-Key": f"bad-date-{suffix}"},
+        json={
+            "supplier_invoice_number": f"VEND-{suffix}",
+            "bill_date": "2026-06-10",
+            "due_date": "2026-06-01",
+            "is_itc_eligible": True,
+            "post_immediately": True,
+            "idempotency_key": f"bad-date-{suffix}",
+        },
+    )
+    assert bad_dates.status_code == 422
+
+    # Convert GRN -> Supplier Bill with Idempotency-Key (reproduces modal payload)
+    bill_idem = f"grn-bill-{suffix}"
+    bill_resp = api_client.post(
+        f"/api/purchasing/grns/{grn['id']}/bill",
+        headers={**headers, "Idempotency-Key": bill_idem},
+        json={
+            "supplier_invoice_number": f"VEND-{suffix}",
+            "bill_date": today_str,
+            "due_date": today_str,
+            "is_itc_eligible": True,
+            "post_immediately": True,
+            "idempotency_key": bill_idem,
+        },
+    )
+    assert bill_resp.status_code == 201, bill_resp.text
+    bill = bill_resp.json()
+    assert bill["grn_id"] == grn["id"]
+    assert bill["grni_cleared_amount"] == "5000.00"
+    assert bill["grand_total"] == "5900.00"
+    assert bill["status"] == "POSTED"
+
+    # Idempotency replay returns identical bill cleanly without duplicating journal
+    bill_replay = api_client.post(
+        f"/api/purchasing/grns/{grn['id']}/bill",
+        headers={**headers, "Idempotency-Key": bill_idem},
+        json={
+            "supplier_invoice_number": f"VEND-{suffix}",
+            "bill_date": today_str,
+            "due_date": today_str,
+            "is_itc_eligible": True,
+            "post_immediately": True,
+            "idempotency_key": bill_idem,
+        },
+    )
+    assert bill_replay.status_code == 201
+    assert bill_replay.json()["id"] == bill["id"]
+
+    # Stock did NOT increase a second time upon billing
+    prod_after = api_client.get(f"/api/inventory/products/{prod['id']}", headers=headers).json()
+    assert prod_after["quantity_on_hand"] == "10.000"
+
+    # Duplicate conversion of same GRN rejected cleanly (409)
+    dup_grn_bill = api_client.post(
+        f"/api/purchasing/grns/{grn['id']}/bill",
+        headers={**headers, "Idempotency-Key": f"dup-grn-{suffix}"},
+        json={
+            "supplier_invoice_number": f"VEND2-{suffix}",
+            "bill_date": today_str,
+            "post_immediately": True,
+            "idempotency_key": f"dup-grn-{suffix}",
+        },
+    )
+    assert dup_grn_bill.status_code == 409
+
+    # Duplicate vendor invoice number rejected with 409 (no 500 IntegrityError)
+    dup_inv = api_client.post(
+        "/api/purchasing/bills",
+        headers={**headers, "Idempotency-Key": f"dup-inv-{suffix}"},
+        json={
+            "supplier_id": sup["id"],
+            "supplier_invoice_number": f"vend-{suffix}",
+            "bill_date": today_str,
+            "post_immediately": True,
+            "idempotency_key": f"dup-inv-{suffix}",
+            "items": [{"description": "Service", "quantity": "1", "unit_price": "100.00", "gst_rate": "0"}],
+        },
+    )
+    assert dup_inv.status_code == 409
+
+    # Supplier ₹50,000 BANK advance with Idempotency-Key + bank_account_id
+    pay_idem = f"spay-adv-{suffix}"
+    pay_resp = api_client.post(
+        "/api/purchasing/payments",
+        headers={**headers, "Idempotency-Key": pay_idem},
+        json={
+            "supplier_id": sup["id"],
+            "payment_date": today_str,
+            "payment_mode": "BANK",
+            "bank_account_id": bank_data["id"],
+            "reference_number": f"UTR-{suffix}",
+            "total_amount": "50000.00",
+            "notes": "[NEFT] Advance deposit",
+            "idempotency_key": pay_idem,
+            "allocations": [],
+        },
+    )
+    assert pay_resp.status_code == 201, pay_resp.text
+    pay = pay_resp.json()
+    assert pay["total_amount"] == "50000.00"
+    assert pay["allocated_amount"] == "0.00"
+    assert pay["unallocated_amount"] == "50000.00"
+    assert pay["bank_account_id"] == bank_data["id"]
+
+    # Replay same payment idempotency key -> no duplicate withdrawal or payment
+    pay_replay = api_client.post(
+        "/api/purchasing/payments",
+        headers={**headers, "Idempotency-Key": pay_idem},
+        json={
+            "supplier_id": sup["id"],
+            "payment_date": today_str,
+            "payment_mode": "BANK",
+            "bank_account_id": bank_data["id"],
+            "reference_number": f"UTR-{suffix}",
+            "total_amount": "50000.00",
+            "notes": "[NEFT] Advance deposit",
+            "idempotency_key": pay_idem,
+            "allocations": [],
+        },
+    )
+    assert pay_replay.status_code == 201
+    assert pay_replay.json()["id"] == pay["id"]
+
+    # Verify bank balance dropped exactly once by 50,000 (100,000 - 50,000 = 50,000)
+    updated_banks = api_client.get("/api/purchasing/bank-accounts", headers=headers).json()
+    updated_bank = next(b for b in updated_banks if b["id"] == bank_data["id"])
+    assert updated_bank["current_balance"] == "50000.00"
+
+    # Partial advance allocation (allocate 2500.00 onto bill) with Idempotency-Key
+    alloc_idem = f"alloc-{suffix}"
+    alloc_resp = api_client.post(
+        f"/api/purchasing/payments/{pay['id']}/allocate",
+        headers={**headers, "Idempotency-Key": alloc_idem},
+        json={
+            "allocation_date": today_str,
+            "idempotency_key": alloc_idem,
+            "allocations": [{"bill_id": bill["id"], "amount": "2500.00"}],
+        },
+    )
+    assert alloc_resp.status_code == 200, alloc_resp.text
+    alloc_data = alloc_resp.json()
+    assert alloc_data["allocated_amount"] == "2500.00"
+    assert alloc_data["unallocated_amount"] == "47500.00"
+
+    bill_after_alloc = api_client.get(f"/api/purchasing/bills/{bill['id']}", headers=headers).json()
+    assert bill_after_alloc["amount_paid"] == "2500.00"
+    assert bill_after_alloc["outstanding_amount"] == "3400.00"
+    assert bill_after_alloc["payment_status"] == "PARTIAL"
+
+    # Invalid excessive allocation rejected cleanly (422)
+    excess_pay = api_client.post(
+        "/api/purchasing/payments",
+        headers={**headers, "Idempotency-Key": f"excess-{suffix}"},
+        json={
+            "supplier_id": sup["id"],
+            "payment_date": today_str,
+            "payment_mode": "UPI",
+            "total_amount": "1000.00",
+            "idempotency_key": f"excess-{suffix}",
+            "allocations": [{"bill_id": bill["id"], "amount": "3400.00"}],
+        },
+    )
+    assert excess_pay.status_code == 422
+
+    _assert_all_journals_balanced(db_session)

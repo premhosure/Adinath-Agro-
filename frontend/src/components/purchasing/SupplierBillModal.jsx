@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Plus, Trash2, X } from "lucide-react";
 import { apiRequest } from "../../api/client";
 import { formatPrice, formatQuantity } from "../../utils/formatters";
@@ -24,9 +24,14 @@ export default function SupplierBillModal({
   const [idemKey, setIdemKey] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const wasOpenRef = useRef(false);
+  const submitLockRef = useRef(false);
 
   useEffect(() => {
-    if (!isOpen) return;
+    const justOpened = isOpen && !wasOpenRef.current;
+    wasOpenRef.current = isOpen;
+    if (!justOpened) return;
+
     setError("");
     const today = new Date().toISOString().slice(0, 10);
     setBillDate(today);
@@ -77,9 +82,14 @@ export default function SupplierBillModal({
 
   async function handleSubmit(e) {
     e.preventDefault();
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
     setSubmitting(true);
     setError("");
     try {
+      if (dueDate && billDate && dueDate < billDate) {
+        throw new Error("Due date cannot be before bill date.");
+      }
       if (grn) {
         const res = await apiRequest(`/api/purchasing/grns/${grn.id}/bill`, {
           method: "POST",
@@ -134,6 +144,7 @@ export default function SupplierBillModal({
     } catch (err) {
       setError(err.message || "Unable to save supplier bill.");
     } finally {
+      submitLockRef.current = false;
       setSubmitting(false);
     }
   }

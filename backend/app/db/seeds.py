@@ -28,8 +28,8 @@ STANDARD_ROLES: tuple[StandardRoleSpec, ...] = (
     ),
     StandardRoleSpec(
         name="admin",
-        display_name="Admin",
-        description="System administrator managing users, roles, configuration, and security.",
+        display_name="Administrator",
+        description="Configurable administrator managing users, configuration, and operations.",
     ),
     StandardRoleSpec(
         name="manager",
@@ -48,42 +48,67 @@ STANDARD_ROLES: tuple[StandardRoleSpec, ...] = (
     ),
 )
 
+SPECIALIZED_ROLES: tuple[StandardRoleSpec, ...] = (
+    StandardRoleSpec(
+        name="sales_staff",
+        display_name="Sales Staff",
+        description="Sales team managing billing, customer operations, and authorized customer receipts.",
+    ),
+    StandardRoleSpec(
+        name="inventory_staff",
+        display_name="Inventory Staff",
+        description="Warehouse team managing products, stock movements, adjustments, and goods receipts.",
+    ),
+)
+
+ALL_ROLE_SPECS: tuple[StandardRoleSpec, ...] = STANDARD_ROLES + SPECIALIZED_ROLES
+
 PERMISSION_SPECS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
-    ("dashboard", "view", "View live ERP dashboard metrics", ("owner", "admin", "manager", "accountant", "staff")),
-    ("inventory_catalog", "view", "View products and stock levels", ("owner", "admin", "manager", "accountant", "staff")),
-    ("inventory_catalog", "manage", "Create and edit products", ("owner", "admin", "manager", "staff")),
-    ("inventory_stock", "adjust", "Create and cancel stock adjustment requests", ("owner", "admin", "manager", "staff")),
+    ("dashboard", "view", "View live ERP dashboard metrics", ("owner", "admin", "manager", "accountant", "staff", "sales_staff", "inventory_staff")),
+    ("inventory_catalog", "view", "View products and stock levels", ("owner", "admin", "manager", "accountant", "staff", "sales_staff", "inventory_staff")),
+    ("inventory_catalog", "manage", "Create and edit products", ("owner", "admin", "manager", "staff", "inventory_staff")),
+    ("inventory_stock", "adjust", "Create and cancel stock adjustment requests", ("owner", "admin", "manager", "staff", "inventory_staff")),
     ("inventory_stock", "approve", "Approve or reject two-person stock adjustments", ("owner", "admin", "manager")),
-    ("categories", "manage", "Create, edit, and deactivate categories", ("owner", "admin", "manager")),
-    ("suppliers", "view", "View suppliers and price history", ("owner", "admin", "manager", "accountant", "staff")),
+    ("categories", "manage", "Create, edit, and deactivate categories", ("owner", "admin", "manager", "inventory_staff")),
+    ("suppliers", "view", "View suppliers and price history", ("owner", "admin", "manager", "accountant", "staff", "inventory_staff")),
     ("suppliers", "manage", "Create and edit suppliers", ("owner", "admin", "manager")),
-    ("purchasing", "view", "View purchase orders and GRNs", ("owner", "admin", "manager", "accountant", "staff")),
+    ("purchasing", "view", "View purchase orders and GRNs", ("owner", "admin", "manager", "accountant", "staff", "inventory_staff")),
     ("purchasing", "create", "Create purchase orders", ("owner", "admin", "manager", "staff")),
     ("purchasing", "approve", "Approve or cancel purchase orders", ("owner", "admin", "manager")),
-    ("purchasing", "receive", "Post goods receipt notes (GRN)", ("owner", "admin", "manager", "staff")),
+    ("purchasing", "receive", "Post goods receipt notes (GRN)", ("owner", "admin", "manager", "staff", "inventory_staff")),
     ("purchasing", "bill", "Create, post, and reverse supplier bills", ("owner", "admin", "manager", "accountant")),
     ("purchasing", "pay", "Record supplier payments and advance allocations", ("owner", "admin", "manager", "accountant")),
     ("purchasing", "return", "Create, post, and reverse purchase returns and debit notes", ("owner", "admin", "manager")),
-    ("ledgers", "view", "View customer and supplier ledgers and ageing statements", ("owner", "admin", "manager", "accountant", "staff")),
+    ("ledgers", "view", "View customer and supplier ledgers and ageing statements", ("owner", "admin", "manager", "accountant", "staff", "sales_staff")),
     ("ledgers", "export", "Export customer and supplier ledger Excel and PDF statements", ("owner", "admin", "manager", "accountant")),
     ("accounting", "view", "View chart of accounts and journals", ("owner", "admin", "manager", "accountant")),
     ("accounting", "manage", "Post journal, bank, and petty cash entries", ("owner", "admin", "accountant")),
     ("accounting", "reverse", "Reverse posted journal entries", ("owner", "admin", "accountant")),
     ("reports", "view", "View financial and inventory reports", ("owner", "admin", "manager", "accountant")),
     ("settings", "manage", "Manage ERP configuration and accounts", ("owner", "admin")),
-    ("customers", "view", "View customers and balances", ("owner", "admin", "manager", "accountant", "staff")),
-    ("customers", "manage", "Create and edit customer profiles", ("owner", "admin", "manager", "staff")),
-    ("billing", "view", "View sales invoices, deliveries, and receipts", ("owner", "admin", "manager", "accountant", "staff")),
-    ("billing", "create", "Create draft sales invoices", ("owner", "admin", "manager", "staff")),
-    ("billing", "post", "Post sales invoices", ("owner", "admin", "manager", "staff")),
-    ("billing", "deliver", "Create stock deliveries against invoices", ("owner", "admin", "manager", "staff")),
-    ("billing", "receipt", "Record customer receipts and allocate payments", ("owner", "admin", "manager", "accountant", "staff")),
+    ("fiscal", "view", "View financial years, accounting periods, and closing status", ("owner", "admin", "manager", "accountant")),
+    ("fiscal", "manage", "Create and activate financial years and generate monthly periods", ("owner", "admin")),
+    ("fiscal", "close", "Validate and close accounting periods and perform year-end closing", ("owner", "admin", "accountant")),
+    ("fiscal", "reopen", "Reopen closed accounting periods with mandatory audit reason", ("owner", "admin")),
+    ("backup", "view", "View database backup history, schedule status, and recovery guidance", ("owner", "admin")),
+    ("backup", "manage", "Trigger manual backups, verify archive integrity, and run retention cleanup", ("owner", "admin")),
+    ("users", "view", "View user accounts, invitations, and activity", ("owner", "admin")),
+    ("users", "invite", "Send, resend, and revoke employee invitations", ("owner", "admin")),
+    ("users", "manage", "Edit employee roles, status, and revoke sessions", ("owner", "admin")),
+    ("roles", "manage", "Configure role permission assignments", ("owner", "admin")),
+    ("customers", "view", "View customers and balances", ("owner", "admin", "manager", "accountant", "staff", "sales_staff")),
+    ("customers", "manage", "Create and edit customer profiles", ("owner", "admin", "manager", "staff", "sales_staff")),
+    ("billing", "view", "View sales invoices, deliveries, and receipts", ("owner", "admin", "manager", "accountant", "staff", "sales_staff")),
+    ("billing", "create", "Create draft sales invoices", ("owner", "admin", "manager", "staff", "sales_staff")),
+    ("billing", "post", "Post sales invoices", ("owner", "admin", "manager", "staff", "sales_staff")),
+    ("billing", "deliver", "Create stock deliveries against invoices", ("owner", "admin", "manager", "staff", "sales_staff")),
+    ("billing", "receipt", "Record customer receipts and allocate payments", ("owner", "admin", "manager", "accountant", "staff", "sales_staff")),
     ("billing", "confirm_settlement", "Confirm offline UPI or cheque settlements", ("owner", "admin", "manager", "accountant")),
     ("billing", "reverse", "Reverse posted invoices and create credit notes", ("owner", "admin", "manager")),
     ("billing", "override_price", "Override catalog selling price on invoice", ("owner", "admin", "manager")),
     ("billing", "override_discount", "Apply line or invoice discounts", ("owner", "admin", "manager")),
     ("billing", "override_credit", "Override customer credit limit", ("owner", "admin", "manager")),
-    ("billing", "return_create", "Create and edit draft sales returns", ("owner", "admin", "manager", "staff")),
+    ("billing", "return_create", "Create and edit draft sales returns", ("owner", "admin", "manager", "staff", "sales_staff")),
     ("billing", "return_post", "Post sales returns and restore stock", ("owner", "admin", "manager")),
     ("billing", "refund", "Issue customer refunds and credit settlements", ("owner", "admin", "manager", "accountant")),
     ("expenses", "view", "View expense register, categories, and payments", ("owner", "admin", "manager", "accountant", "staff")),
@@ -93,10 +118,10 @@ PERMISSION_SPECS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("expenses", "approve", "Approve operating expense vouchers", ("owner", "admin", "manager")),
     ("expenses", "pay", "Record expense payments", ("owner", "admin", "manager", "accountant")),
     ("expenses", "reverse", "Reverse posted expense vouchers", ("owner", "admin", "manager", "accountant")),
-    ("cash_bank", "view", "View cash book, UPI register, bank book, and payment summaries", ("owner", "admin", "manager", "accountant", "staff")),
+    ("cash_bank", "view", "View cash book, UPI register, bank book, and payment summaries", ("owner", "admin", "manager", "accountant", "staff", "sales_staff")),
     ("cash_bank", "manage", "Record bank transfers, deposits, withdrawals, and UPI confirmations", ("owner", "admin", "manager", "accountant")),
     ("cash_bank", "reconcile", "Import bank statements and reconcile bank/UPI entries", ("owner", "admin", "manager", "accountant")),
-    ("cash_bank", "close", "Submit daily physical cash closing counts and summaries", ("owner", "admin", "manager", "accountant", "staff")),
+    ("cash_bank", "close", "Submit daily physical cash closing counts and summaries", ("owner", "admin", "manager", "accountant", "staff", "sales_staff")),
     ("cash_bank", "approve_closing", "Reopen closed cash days or post authorized cash variance adjustments", ("owner", "admin", "manager")),
     ("cash_bank", "export", "Export Cash, UPI, Bank Book, BRS, Closing, and Payment Summary reports", ("owner", "admin", "manager", "accountant")),
 )
@@ -137,6 +162,7 @@ DEFAULT_SYSTEM_ACCOUNTS: tuple[tuple[str, str, str, str, str], ...] = (
     ("2320", "Output SGST Payable", "LIABILITY", "CREDIT", "SGST collected on taxable sales invoices"),
     ("2330", "Output IGST Payable", "LIABILITY", "CREDIT", "IGST collected on interstate sales invoices"),
     ("3100", "Owner Capital", "EQUITY", "CREDIT", "Owner equity and opening capital"),
+    ("3200", "Retained Earnings", "EQUITY", "CREDIT", "Accumulated net profit or loss transferred at financial year closing"),
     ("4100", "Sales Revenue", "REVENUE", "CREDIT", "Agricultural product counter and invoice sales"),
     ("4110", "Sales Returns & Allowances", "REVENUE", "DEBIT", "Contra-revenue reduction from posted sales returns"),
     ("5100", "Cost of Goods Sold", "EXPENSE", "DEBIT", "Weighted average inventory cost of goods sold"),
@@ -221,7 +247,7 @@ def seed_standard_accounts_and_expense_categories(db: Session) -> None:
 
 
 def seed_standard_roles(db: Session) -> list[Role]:
-    """Insert the five standard roles idempotently without creating duplicates."""
+    """Insert the five baseline Stage 1 roles idempotently without creating duplicates."""
     payload = [
         {
             "name": spec.name,
@@ -239,9 +265,28 @@ def seed_standard_roles(db: Session) -> list[Role]:
     return list(db.scalars(select(Role).where(Role.name.in_(role_names)).order_by(Role.name)).all())
 
 
+def seed_all_roles(db: Session) -> list[Role]:
+    """Insert all built-in ERP roles (including specialized Sales and Inventory staff roles)."""
+    payload = [
+        {
+            "name": spec.name,
+            "display_name": spec.display_name,
+            "description": spec.description,
+            "is_active": True,
+        }
+        for spec in ALL_ROLE_SPECS
+    ]
+    stmt = pg_insert(Role).values(payload).on_conflict_do_nothing(index_elements=["name"])
+    db.execute(stmt)
+    db.flush()
+
+    role_names = [spec.name for spec in ALL_ROLE_SPECS]
+    return list(db.scalars(select(Role).where(Role.name.in_(role_names)).order_by(Role.name)).all())
+
+
 def seed_standard_permissions(db: Session) -> list[Permission]:
     """Insert built-in module/action permissions and role grants idempotently."""
-    roles = {r.name: r for r in seed_standard_roles(db)}
+    roles = {r.name: r for r in seed_all_roles(db)}
     perm_payload = [
         {
             "module": module,

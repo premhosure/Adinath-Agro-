@@ -55,6 +55,12 @@ class SupplierBillFromGrnCreate(BaseModel):
     notes: str | None = Field(default=None, max_length=1000)
     idempotency_key: str | None = Field(default=None, max_length=128)
 
+    @model_validator(mode="after")
+    def validate_dates(self) -> "SupplierBillFromGrnCreate":
+        if self.bill_date is not None and self.due_date is not None and self.due_date < self.bill_date:
+            raise ValueError("Due date cannot be before bill date.")
+        return self
+
 
 class SupplierBillReverseRequest(BaseModel):
     reason: str = Field(min_length=2, max_length=255)

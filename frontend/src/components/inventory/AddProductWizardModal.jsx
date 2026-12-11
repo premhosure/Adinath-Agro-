@@ -1,148 +1,52 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, ChevronLeft, ChevronRight, Layers, X } from "lucide-react";
 import { formatPrice, formatQuantity } from "../../utils/formatters";
+import {
+  WIZARD_STEPS,
+  buildInitialWizard,
+  resolveWizardStepTransition,
+  validateWizardStep,
+} from "../../utils/inventoryHelpers";
 
-const STEPS = [
-  "Details & Tracking",
-  "Units & Conversions",
-  "Pricing & GST",
-  "Opening Stock",
-  "Review & Confirm",
-];
-
-function buildInitialWizard(categories) {
-  return {
-    sku: "",
-    name: "",
-    description: "",
-    category_id: categories?.[0]?.id || "",
-    barcode: "",
-    item_type: "goods",
-    hsn_sac_code: "",
-    track_batch: false,
-    track_expiry: false,
-    near_expiry_alert_days: "30",
-    base_uom: "bag",
-    purchase_uom: "",
-    purchase_uom_factor: "",
-    default_purchase_uom: "",
-    sales_uom: "",
-    sales_uom_factor: "",
-    default_sales_uom: "",
-    default_purchase_price: "0.00",
-    default_sale_price: "0.00",
-    mrp: "",
-    gst_rate: "5.00",
-    cess_rate: "0.00",
-    is_tax_inclusive: false,
-    min_stock_level: "0",
-    max_stock_level: "",
-    reorder_qty: "0",
-    include_opening_stock: false,
-    opening_quantity: "",
-    opening_effective_date: new Date().toISOString().slice(0, 10),
-    opening_unit_cost: "",
-    opening_reference: "",
-    opening_batch_number: "",
-    opening_expiry_date: "",
-    is_active: true,
-  };
-}
-
-function validateStep(stepIndex, form) {
-  if (stepIndex === 0) {
-    if (!form.sku.trim()) return "SKU is required.";
-    if (!form.name.trim()) return "Product name is required.";
-    if (form.track_expiry && !form.track_batch) {
-      return "Enable batch tracking when expiry tracking is enabled.";
-    }
-    if (form.item_type === "service" && (form.track_batch || form.track_expiry)) {
-      return "Service items do not use batch or expiry tracking.";
-    }
-    return "";
-  }
-  if (stepIndex === 1) {
-    if (!form.base_uom.trim()) return "Base inventory unit is required.";
-    const baseLower = form.base_uom.trim().toLowerCase();
-    const pUom = form.purchase_uom.trim();
-    const pFactor = form.purchase_uom_factor.trim();
-    if (pUom) {
-      if (pUom.toLowerCase() === baseLower) {
-        if (pFactor && Number(pFactor) !== 1) return "Purchase factor must be 1 when unit matches base unit.";
-      } else if (!pFactor || Number(pFactor) <= 0) {
-        return "Purchase conversion factor (> 0) is required when purchase unit differs from base unit.";
-      }
-    } else if (pFactor) {
-      return "Enter a purchase unit name for the conversion factor.";
-    }
-    const sUom = form.sales_uom.trim();
-    const sFactor = form.sales_uom_factor.trim();
-    if (sUom) {
-      if (sUom.toLowerCase() === baseLower) {
-        if (sFactor && Number(sFactor) !== 1) return "Sales factor must be 1 when unit matches base unit.";
-      } else if (!sFactor || Number(sFactor) <= 0) {
-        return "Sales conversion factor (> 0) is required when sales unit differs from base unit.";
-      }
-    } else if (sFactor) {
-      return "Enter a sales unit name for the conversion factor.";
-    }
-    return "";
-  }
-  if (stepIndex === 2) {
-    const pp = Number(form.default_purchase_price);
-    const sp = Number(form.default_sale_price);
-    const gst = Number(form.gst_rate);
-    const cess = Number(form.cess_rate || 0);
-    const minS = Number(form.min_stock_level);
-    const maxS = form.max_stock_level.trim() ? Number(form.max_stock_level) : null;
-    if (!Number.isFinite(pp) || pp < 0) return "Purchase price must be 0 or greater.";
-    if (!Number.isFinite(sp) || sp < 0) return "Selling price must be 0 or greater.";
-    if (form.mrp.trim() && (!Number.isFinite(Number(form.mrp)) || Number(form.mrp) < 0)) {
-      return "MRP must be 0 or greater.";
-    }
-    if (!Number.isFinite(gst) || gst < 0 || gst > 100) return "GST rate must be between 0 and 100.";
-    if (!Number.isFinite(cess) || cess < 0 || cess > 100) return "Cess rate must be between 0 and 100.";
-    if (!Number.isFinite(minS) || minS < 0) return "Minimum stock must be 0 or greater.";
-    if (maxS !== null && (!Number.isFinite(maxS) || maxS < minS)) {
-      return "Maximum stock cannot be less than minimum stock.";
-    }
-    return "";
-  }
-  if (stepIndex === 3 && form.include_opening_stock && form.item_type === "goods") {
-    const qty = Number(form.opening_quantity);
-    const cost = form.opening_unit_cost.trim() !== "" ? Number(form.opening_unit_cost) : Number(form.default_purchase_price || 0);
-    if (!Number.isFinite(qty) || qty <= 0) return "Opening stock quantity must be greater than 0.";
-    if (!Number.isFinite(cost) || cost < 0) return "Opening stock unit cost must be 0 or greater.";
-    if (!form.opening_effective_date) return "Effective date is required for opening stock.";
-    if (form.track_batch && !form.opening_batch_number.trim()) {
-      return "Batch number is required for opening stock of a batch-tracked product.";
-    }
-    if (form.track_expiry) {
-      if (!form.opening_expiry_date) return "Expiry date is required for expiry-tracked opening stock.";
-      if (form.opening_expiry_date <= form.opening_effective_date) {
-        return "Expiry date must be later than the opening stock effective date.";
-      }
-    }
-  }
-  return "";
-}
+const STEPS = WIZARD_STEPS;
 
 export default function AddProductWizardModal({ isOpen, onClose, onSave, categories }) {
   const [step, setStep] = useState(0);
   const [form, setForm] = useState(() => buildInitialWizard(categories));
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState({});
   const [submitting, setSubmitting] = useState(false);
+  const wasOpenRef = useRef(false);
+  const submitLockRef = useRef(false);
+  const bodyRef = useRef(null);
 
   useEffect(() => {
-    if (!isOpen) return;
-    setStep(0);
-    setError("");
-    setForm(buildInitialWizard(categories));
+    const justOpened = isOpen && !wasOpenRef.current;
+    wasOpenRef.current = isOpen;
+    if (justOpened) {
+      setStep(0);
+      setError("");
+      setFieldErrors({});
+      setForm(buildInitialWizard(categories));
+      return;
+    }
+    if (isOpen && categories?.length > 0) {
+      setForm((prev) => (prev.category_id ? prev : { ...prev, category_id: categories[0].id }));
+    }
   }, [isOpen, categories]);
 
   if (!isOpen) return null;
 
-  const setField = (key, val) => setForm((prev) => ({ ...prev, [key]: val }));
+  const setField = (key, val) => {
+    setForm((prev) => ({ ...prev, [key]: val }));
+    setFieldErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    if (error) setError("");
+  };
 
   const effectiveOpenCost =
     form.opening_unit_cost.trim() !== ""
@@ -155,40 +59,59 @@ export default function AddProductWizardModal({ isOpen, onClose, onSave, categor
 
   const selectedCategory = (categories || []).find((c) => c.id === form.category_id);
 
+  function goToStep(targetIdx) {
+    const res = resolveWizardStepTransition(step, targetIdx, form);
+    setStep(res.nextStep);
+    setError(res.error);
+    setFieldErrors(res.fieldErrors || {});
+    if (res.allowed && res.nextStep === 3 && form.opening_unit_cost.trim() === "") {
+      setForm((prev) => ({
+        ...prev,
+        opening_unit_cost: String(prev.default_purchase_price || "0.00"),
+      }));
+    }
+    if (!res.allowed && bodyRef.current) {
+      bodyRef.current.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }
+
   function handleNext() {
-    const err = validateStep(step, form);
-    if (err) {
-      setError(err);
-      return;
-    }
+    goToStep(Math.min(STEPS.length - 1, step + 1));
+  }
+
+  function handlePrevious() {
     setError("");
-    if (step === 2 && form.opening_unit_cost.trim() === "") {
-      setField("opening_unit_cost", String(form.default_purchase_price || "0.00"));
-    }
-    setStep((s) => Math.min(STEPS.length - 1, s + 1));
+    setFieldErrors({});
+    setStep((s) => Math.max(0, s - 1));
   }
 
   async function handleFinish() {
+    if (submitLockRef.current) return;
     for (let i = 0; i <= 3; i += 1) {
-      const err = validateStep(i, form);
-      if (err) {
+      const check = validateWizardStep(i, form);
+      if (check.error) {
         setStep(i);
-        setError(err);
+        setError(check.error);
+        setFieldErrors(check.fieldErrors || {});
+        if (bodyRef.current) bodyRef.current.scrollTo({ top: 0, behavior: "smooth" });
         return;
       }
     }
+    submitLockRef.current = true;
     setError("");
+    setFieldErrors({});
     setSubmitting(true);
     try {
+      const baseUom = form.base_uom.trim();
       const pUom = form.purchase_uom.trim() || null;
       const pFactor = pUom
-        ? pUom.toLowerCase() === form.base_uom.trim().toLowerCase()
+        ? pUom.toLowerCase() === baseUom.toLowerCase()
           ? "1.000000"
           : String(Number(form.purchase_uom_factor))
         : null;
       const sUom = form.sales_uom.trim() || null;
       const sFactor = sUom
-        ? sUom.toLowerCase() === form.base_uom.trim().toLowerCase()
+        ? sUom.toLowerCase() === baseUom.toLowerCase()
           ? "1.000000"
           : String(Number(form.sales_uom_factor))
         : null;
@@ -200,13 +123,13 @@ export default function AddProductWizardModal({ isOpen, onClose, onSave, categor
         category_id: form.category_id || null,
         barcode: form.barcode.trim() || null,
         item_type: form.item_type,
-        base_uom: form.base_uom.trim(),
+        base_uom: baseUom,
         purchase_uom: pUom,
         purchase_uom_factor: pFactor,
-        default_purchase_uom: form.default_purchase_uom.trim() || pUom || form.base_uom.trim(),
+        default_purchase_uom: form.default_purchase_uom.trim() || pUom || baseUom,
         sales_uom: sUom,
         sales_uom_factor: sFactor,
-        default_sales_uom: form.default_sales_uom.trim() || sUom || form.base_uom.trim(),
+        default_sales_uom: form.default_sales_uom.trim() || sUom || baseUom,
         hsn_sac_code: form.hsn_sac_code.trim() || null,
         gst_rate: String(Number(form.gst_rate || 0)),
         cess_rate: String(Number(form.cess_rate || 0)),
@@ -237,7 +160,9 @@ export default function AddProductWizardModal({ isOpen, onClose, onSave, categor
       onClose();
     } catch (err) {
       setError(err?.message || "Failed to save product.");
+      if (bodyRef.current) bodyRef.current.scrollTo({ top: 0, behavior: "smooth" });
     } finally {
+      submitLockRef.current = false;
       setSubmitting(false);
     }
   }
@@ -260,19 +185,16 @@ export default function AddProductWizardModal({ isOpen, onClose, onSave, categor
           </button>
         </div>
 
-        <div className="modal-body">
-          <div className="wizard-steps">
+        <div className="modal-body" ref={bodyRef}>
+          <div className="wizard-steps" role="tablist" aria-label="Product Wizard Steps">
             {STEPS.map((label, idx) => (
               <button
                 key={label}
                 type="button"
+                role="tab"
+                aria-selected={idx === step}
                 className={`wizard-step-pill${idx === step ? " active" : ""}${idx < step ? " completed" : ""}`}
-                onClick={() => {
-                  if (idx < step) {
-                    setError("");
-                    setStep(idx);
-                  }
-                }}
+                onClick={() => goToStep(idx)}
               >
                 <span className="num">{idx + 1}.</span> {label}
               </button>
@@ -292,22 +214,24 @@ export default function AddProductWizardModal({ isOpen, onClose, onSave, categor
                 <label htmlFor="wiz-sku">SKU *</label>
                 <input
                   id="wiz-sku"
-                  className="input"
+                  className={`input${fieldErrors.sku ? " input-error" : ""}`}
                   value={form.sku}
                   onChange={(e) => setField("sku", e.target.value)}
                   placeholder="e.g. HERB-METRI-250"
                 />
+                {fieldErrors.sku && <div className="field-error-text">{fieldErrors.sku}</div>}
               </div>
 
               <div className="field">
                 <label htmlFor="wiz-name">Product Name *</label>
                 <input
                   id="wiz-name"
-                  className="input"
+                  className={`input${fieldErrors.name ? " input-error" : ""}`}
                   value={form.name}
                   onChange={(e) => setField("name", e.target.value)}
                   placeholder="e.g. Tata Metri (250 Gm)"
                 />
+                {fieldErrors.name && <div className="field-error-text">{fieldErrors.name}</div>}
               </div>
 
               <div className="field">
@@ -417,11 +341,12 @@ export default function AddProductWizardModal({ isOpen, onClose, onSave, categor
                 <label htmlFor="wiz-base-uom">Base Inventory Unit *</label>
                 <input
                   id="wiz-base-uom"
-                  className="input"
+                  className={`input${fieldErrors.base_uom ? " input-error" : ""}`}
                   value={form.base_uom}
                   onChange={(e) => setField("base_uom", e.target.value)}
                   placeholder="e.g. Bottle, Packet, Kg, NOS"
                 />
+                {fieldErrors.base_uom && <div className="field-error-text">{fieldErrors.base_uom}</div>}
               </div>
 
               <div className="field">
@@ -431,21 +356,44 @@ export default function AddProductWizardModal({ isOpen, onClose, onSave, categor
                   type="number"
                   min="1"
                   max="365"
-                  className="input"
+                  className={`input${fieldErrors.near_expiry_alert_days ? " input-error" : ""}`}
                   value={form.near_expiry_alert_days}
                   onChange={(e) => setField("near_expiry_alert_days", e.target.value)}
                 />
+                {fieldErrors.near_expiry_alert_days && (
+                  <div className="field-error-text">{fieldErrors.near_expiry_alert_days}</div>
+                )}
               </div>
 
               <div className="field">
                 <label htmlFor="wiz-p-uom">Purchase Unit (Optional)</label>
                 <input
                   id="wiz-p-uom"
-                  className="input"
+                  className={`input${fieldErrors.purchase_uom ? " input-error" : ""}`}
                   value={form.purchase_uom}
-                  onChange={(e) => setField("purchase_uom", e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setForm((prev) => ({
+                      ...prev,
+                      purchase_uom: nextVal,
+                      purchase_uom_factor:
+                        nextVal.trim() &&
+                        nextVal.trim().toLowerCase() === prev.base_uom.trim().toLowerCase() &&
+                        !prev.purchase_uom_factor.trim()
+                          ? "1"
+                          : prev.purchase_uom_factor,
+                    }));
+                    setFieldErrors((prev) => {
+                      const next = { ...prev };
+                      delete next.purchase_uom;
+                      delete next.purchase_uom_factor;
+                      return next;
+                    });
+                    if (error) setError("");
+                  }}
                   placeholder="e.g. Box, Case, Bag"
                 />
+                {fieldErrors.purchase_uom && <div className="field-error-text">{fieldErrors.purchase_uom}</div>}
               </div>
 
               <div className="field">
@@ -455,22 +403,45 @@ export default function AddProductWizardModal({ isOpen, onClose, onSave, categor
                   type="number"
                   step="0.001"
                   min="0"
-                  className="input"
+                  className={`input${fieldErrors.purchase_uom_factor ? " input-error" : ""}`}
                   value={form.purchase_uom_factor}
                   onChange={(e) => setField("purchase_uom_factor", e.target.value)}
                   placeholder="e.g. 10"
                 />
+                {fieldErrors.purchase_uom_factor && (
+                  <div className="field-error-text">{fieldErrors.purchase_uom_factor}</div>
+                )}
               </div>
 
               <div className="field">
                 <label htmlFor="wiz-s-uom">Sales Unit (Optional)</label>
                 <input
                   id="wiz-s-uom"
-                  className="input"
+                  className={`input${fieldErrors.sales_uom ? " input-error" : ""}`}
                   value={form.sales_uom}
-                  onChange={(e) => setField("sales_uom", e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setForm((prev) => ({
+                      ...prev,
+                      sales_uom: nextVal,
+                      sales_uom_factor:
+                        nextVal.trim() &&
+                        nextVal.trim().toLowerCase() === prev.base_uom.trim().toLowerCase() &&
+                        !prev.sales_uom_factor.trim()
+                          ? "1"
+                          : prev.sales_uom_factor,
+                    }));
+                    setFieldErrors((prev) => {
+                      const next = { ...prev };
+                      delete next.sales_uom;
+                      delete next.sales_uom_factor;
+                      return next;
+                    });
+                    if (error) setError("");
+                  }}
                   placeholder="e.g. Packet, Bottle"
                 />
+                {fieldErrors.sales_uom && <div className="field-error-text">{fieldErrors.sales_uom}</div>}
               </div>
 
               <div className="field">
@@ -480,11 +451,14 @@ export default function AddProductWizardModal({ isOpen, onClose, onSave, categor
                   type="number"
                   step="0.001"
                   min="0"
-                  className="input"
+                  className={`input${fieldErrors.sales_uom_factor ? " input-error" : ""}`}
                   value={form.sales_uom_factor}
                   onChange={(e) => setField("sales_uom_factor", e.target.value)}
                   placeholder="e.g. 1"
                 />
+                {fieldErrors.sales_uom_factor && (
+                  <div className="field-error-text">{fieldErrors.sales_uom_factor}</div>
+                )}
               </div>
             </div>
           )}
@@ -498,10 +472,13 @@ export default function AddProductWizardModal({ isOpen, onClose, onSave, categor
                   type="number"
                   step="0.01"
                   min="0"
-                  className="input"
+                  className={`input${fieldErrors.default_purchase_price ? " input-error" : ""}`}
                   value={form.default_purchase_price}
                   onChange={(e) => setField("default_purchase_price", e.target.value)}
                 />
+                {fieldErrors.default_purchase_price && (
+                  <div className="field-error-text">{fieldErrors.default_purchase_price}</div>
+                )}
               </div>
 
               <div className="field">
@@ -511,10 +488,13 @@ export default function AddProductWizardModal({ isOpen, onClose, onSave, categor
                   type="number"
                   step="0.01"
                   min="0"
-                  className="input"
+                  className={`input${fieldErrors.default_sale_price ? " input-error" : ""}`}
                   value={form.default_sale_price}
                   onChange={(e) => setField("default_sale_price", e.target.value)}
                 />
+                {fieldErrors.default_sale_price && (
+                  <div className="field-error-text">{fieldErrors.default_sale_price}</div>
+                )}
               </div>
 
               <div className="field">
@@ -524,10 +504,11 @@ export default function AddProductWizardModal({ isOpen, onClose, onSave, categor
                   type="number"
                   step="0.01"
                   min="0"
-                  className="input"
+                  className={`input${fieldErrors.mrp ? " input-error" : ""}`}
                   value={form.mrp}
                   onChange={(e) => setField("mrp", e.target.value)}
                 />
+                {fieldErrors.mrp && <div className="field-error-text">{fieldErrors.mrp}</div>}
               </div>
 
               <div className="field">
@@ -538,10 +519,11 @@ export default function AddProductWizardModal({ isOpen, onClose, onSave, categor
                   step="0.01"
                   min="0"
                   max="100"
-                  className="input"
+                  className={`input${fieldErrors.gst_rate ? " input-error" : ""}`}
                   value={form.gst_rate}
                   onChange={(e) => setField("gst_rate", e.target.value)}
                 />
+                {fieldErrors.gst_rate && <div className="field-error-text">{fieldErrors.gst_rate}</div>}
               </div>
 
               <div className="field">
@@ -564,10 +546,13 @@ export default function AddProductWizardModal({ isOpen, onClose, onSave, categor
                   type="number"
                   step="0.001"
                   min="0"
-                  className="input"
+                  className={`input${fieldErrors.min_stock_level ? " input-error" : ""}`}
                   value={form.min_stock_level}
                   onChange={(e) => setField("min_stock_level", e.target.value)}
                 />
+                {fieldErrors.min_stock_level && (
+                  <div className="field-error-text">{fieldErrors.min_stock_level}</div>
+                )}
               </div>
 
               <div className="field">
@@ -577,10 +562,13 @@ export default function AddProductWizardModal({ isOpen, onClose, onSave, categor
                   type="number"
                   step="0.001"
                   min="0"
-                  className="input"
+                  className={`input${fieldErrors.max_stock_level ? " input-error" : ""}`}
                   value={form.max_stock_level}
                   onChange={(e) => setField("max_stock_level", e.target.value)}
                 />
+                {fieldErrors.max_stock_level && (
+                  <div className="field-error-text">{fieldErrors.max_stock_level}</div>
+                )}
               </div>
 
               <div className="field">
@@ -636,11 +624,14 @@ export default function AddProductWizardModal({ isOpen, onClose, onSave, categor
                           type="number"
                           step="0.001"
                           min="0.001"
-                          className="input"
+                          className={`input${fieldErrors.opening_quantity ? " input-error" : ""}`}
                           value={form.opening_quantity}
                           onChange={(e) => setField("opening_quantity", e.target.value)}
                           placeholder="e.g. 25"
                         />
+                        {fieldErrors.opening_quantity && (
+                          <div className="field-error-text">{fieldErrors.opening_quantity}</div>
+                        )}
                       </div>
 
                       <div className="field">
@@ -648,10 +639,13 @@ export default function AddProductWizardModal({ isOpen, onClose, onSave, categor
                         <input
                           id="wiz-open-date"
                           type="date"
-                          className="input"
+                          className={`input${fieldErrors.opening_effective_date ? " input-error" : ""}`}
                           value={form.opening_effective_date}
                           onChange={(e) => setField("opening_effective_date", e.target.value)}
                         />
+                        {fieldErrors.opening_effective_date && (
+                          <div className="field-error-text">{fieldErrors.opening_effective_date}</div>
+                        )}
                       </div>
 
                       <div className="field">
@@ -661,10 +655,13 @@ export default function AddProductWizardModal({ isOpen, onClose, onSave, categor
                           type="number"
                           step="0.0001"
                           min="0"
-                          className="input"
+                          className={`input${fieldErrors.opening_unit_cost ? " input-error" : ""}`}
                           value={form.opening_unit_cost}
                           onChange={(e) => setField("opening_unit_cost", e.target.value)}
                         />
+                        {fieldErrors.opening_unit_cost && (
+                          <div className="field-error-text">{fieldErrors.opening_unit_cost}</div>
+                        )}
                       </div>
 
                       <div className="field">
@@ -684,11 +681,14 @@ export default function AddProductWizardModal({ isOpen, onClose, onSave, categor
                             <label htmlFor="wiz-open-batch">Initial Batch Number {form.track_batch ? "*" : ""}</label>
                             <input
                               id="wiz-open-batch"
-                              className="input"
+                              className={`input${fieldErrors.opening_batch_number ? " input-error" : ""}`}
                               value={form.opening_batch_number}
                               onChange={(e) => setField("opening_batch_number", e.target.value)}
                               placeholder="e.g. OPEN-B01"
                             />
+                            {fieldErrors.opening_batch_number && (
+                              <div className="field-error-text">{fieldErrors.opening_batch_number}</div>
+                            )}
                           </div>
 
                           <div className="field">
@@ -696,10 +696,13 @@ export default function AddProductWizardModal({ isOpen, onClose, onSave, categor
                             <input
                               id="wiz-open-expiry"
                               type="date"
-                              className="input"
+                              className={`input${fieldErrors.opening_expiry_date ? " input-error" : ""}`}
                               value={form.opening_expiry_date}
                               onChange={(e) => setField("opening_expiry_date", e.target.value)}
                             />
+                            {fieldErrors.opening_expiry_date && (
+                              <div className="field-error-text">{fieldErrors.opening_expiry_date}</div>
+                            )}
                           </div>
                         </>
                       )}
@@ -787,20 +790,17 @@ export default function AddProductWizardModal({ isOpen, onClose, onSave, categor
               <button
                 type="button"
                 className="btn btn-secondary"
-                onClick={() => {
-                  setError("");
-                  setStep((s) => Math.max(0, s - 1));
-                }}
+                onClick={handlePrevious}
               >
                 <ChevronLeft size={15} />
-                Back
+                Previous
               </button>
             )}
           </div>
 
           {step < STEPS.length - 1 ? (
             <button type="button" className="btn btn-primary" onClick={handleNext}>
-              Next Step
+              Next
               <ChevronRight size={15} />
             </button>
           ) : (

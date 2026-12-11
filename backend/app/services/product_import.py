@@ -196,9 +196,27 @@ def _build_preview_rows(
     by_sku: dict[str, Product] = {p.sku.strip().upper(): p for p in existing_products}
     by_norm_name: dict[str, Product] = {_normalize_name(p.name): p for p in existing_products}
 
-    # Group source rows by normalized description + pack size to catch variant duplicates
-    groups: dict[str, list[CatalogImportSourceRow]] = defaultdict(list)
+    # Collect row-level validation errors explicitly instead of dropping/coercing silently
+    invalid_by_row_idx: list[list[str]] = []
+    valid_rows_for_group: list[CatalogImportSourceRow] = []
     for r in rows:
+        errs = list(r.validation_errors)
+        if not r.original_description.strip() or r.original_description.startswith("[Missing Name Row"):
+            if not any("Product Name" in e for e in errs):
+                errs.append("Missing required Product Name / Description.")
+        if r.gst_rate < Decimal("0") or r.gst_rate > Decimal("100"):
+            errs.append(f"GST rate {r.gst_rate}% must be between 0% and 100%.")
+        if r.rate_incl_tax < Decimal("0") or r.rate_excl_tax < Decimal("0"):
+            errs.append("Purchase rate cannot be negative.")
+        if r.handwritten_selling_price is not None and r.handwritten_selling_price < Decimal("0"):
+            errs.append("Selling price cannot be negative.")
+        invalid_by_row_idx.append(errs)
+        if not errs:
+            valid_rows_for_group.append(r)
+
+    # Group valid source rows by normalized description + pack size to catch variant duplicates
+    groups: dict[str, list[CatalogImportSourceRow]] = defaultdict(list)
+    for r in valid_rows_for_group:
         groups[_normalize_name(r.original_description)].append(r)
 
     # Pick canonical representative per normalized variant group:
@@ -211,7 +229,50 @@ def _build_preview_rows(
         canonical_by_group[norm_key] = with_sp[0] if with_sp else grp[0]
 
     preview_rows: list[CatalogImportPreviewRowResponse] = []
-    for r in rows:
+    for row_idx, r in enumerate(rows):
+        row_invalid_reasons = invalid_by_row_idx[row_idx]
+        if row_invalid_reasons:
+            own_req_sku = r.requested_sku.strip().upper()[:64] if r.requested_sku and r.requested_sku.strip() else None
+            fallback_sku = own_req_sku or _make_custom_sku(r.source_serial_no, r.original_description or "INVALID")
+            preview_rows.append(
+                CatalogImportPreviewRowResponse(
+                    source_serial_no=r.source_serial_no,
+                    original_description=r.original_description.strip(),
+                    hsn_sac=r.hsn_sac.strip(),
+                    gst_rate=_q2(r.gst_rate),
+                    historical_qty=_q2(r.historical_qty),
+                    original_unit=r.original_unit.strip() or "NOS",
+                    rate_incl_tax=_q2(r.rate_incl_tax),
+                    rate_excl_tax=_q2(r.rate_excl_tax),
+                    source_amount=_q2(r.source_amount),
+                    handwritten_selling_price=(
+                        _q2(r.handwritten_selling_price) if r.handwritten_selling_price is not None else None
+                    ),
+                    selling_price_blank=r.handwritten_selling_price is None,
+                    target_sku=fallback_sku,
+                    target_name=r.original_description.strip() or f"Row {r.source_serial_no}",
+                    target_category_name=_infer_category_name(r),
+                    target_uom=_normalize_uom(r.original_unit),
+                    is_tax_inclusive=r.is_tax_inclusive,
+                    target_purchase_price=_q4(r.rate_incl_tax if r.is_tax_inclusive else r.rate_excl_tax),
+                    target_selling_price=(
+                        _q4(r.handwritten_selling_price) if r.handwritten_selling_price is not None else None
+                    ),
+                    opening_stock_qty=_ZERO_Q3,
+                    action="INVALID",
+                    review_required=False,
+                    review_reasons=[],
+                    invalid_reasons=row_invalid_reasons,
+                    duplicate_of_serial_no=None,
+                    duplicate_of_sku=None,
+                    matched_existing_product_id=None,
+                    matched_existing_sku=None,
+                    matched_existing_name=None,
+                    all_source_serial_nos=[r.source_serial_no],
+                )
+            )
+            continue
+
         norm_key = _normalize_name(r.original_description)
         canon = canonical_by_group[norm_key]
         group_serials = serials_by_group[norm_key]
@@ -324,9 +385,16 @@ def preview_catalog_import(
     to_create = sum(1 for r in rows if r.action == "CREATE")
     dups = sum(1 for r in rows if r.action == "DUPLICATE")
     matched = sum(1 for r in rows if r.action == "SKIP_EXISTING")
+    invalid_cnt = sum(1 for r in rows if r.action == "INVALID")
     review_cnt = sum(1 for r in rows if r.review_required)
     missing_sp_cnt = sum(1 for r in rows if r.selling_price_blank)
     valid_clean = sum(1 for r in rows if r.action == "CREATE" and not r.review_required)
+    new_review = sum(1 for r in rows if r.action == "CREATE" and r.review_required)
+    dup_details = [
+        f"Sl. #{r.source_serial_no} {r.original_description} -> duplicate of Sl. #{r.duplicate_of_serial_no} ({r.duplicate_of_sku})"
+        for r in rows
+        if r.action == "DUPLICATE"
+    ]
 
     summary = CatalogImportSummaryResponse(
         source_document=source_document,
@@ -337,6 +405,10 @@ def preview_catalog_import(
         matched_existing_count=matched,
         review_required_count=review_cnt,
         missing_selling_price_count=missing_sp_cnt,
+        invalid_count=invalid_cnt,
+        new_clean_count=valid_clean,
+        new_review_required_count=new_review,
+        duplicate_details=dup_details,
         opening_stock_policy="ZERO_OPENING_STOCK",
     )
     return CatalogImportPreviewResponse(summary=summary, rows=rows)
@@ -389,12 +461,28 @@ def commit_catalog_import(
     skipped_dup_count = 0
     skipped_existing_count = 0
     skipped_review_count = 0
+    skipped_invalid_count = 0
     failed_count = 0
     review_created_count = 0
     results: list[CatalogImportCommitRowResult] = []
     created_ids: list[str] = []
 
     for row in preview_rows:
+        if row.action == "INVALID":
+            skipped_invalid_count += 1
+            results.append(
+                CatalogImportCommitRowResult(
+                    source_serial_no=row.source_serial_no,
+                    target_sku=row.target_sku,
+                    product_name=row.target_name,
+                    status="SKIPPED_INVALID",
+                    review_required=False,
+                    opening_stock_qty=_ZERO_Q3,
+                    message="; ".join(row.invalid_reasons) or "Invalid product row.",
+                )
+            )
+            continue
+
         if row.action == "DUPLICATE":
             skipped_dup_count += 1
             results.append(
@@ -564,6 +652,7 @@ def commit_catalog_import(
                 "skipped_duplicate_count": skipped_dup_count,
                 "skipped_existing_count": skipped_existing_count,
                 "skipped_review_count": skipped_review_count,
+                "skipped_invalid_count": skipped_invalid_count,
                 "failed_count": failed_count,
                 "review_required_created_count": review_created_count,
                 "opening_stock_policy": "ZERO_OPENING_STOCK",
@@ -579,6 +668,7 @@ def commit_catalog_import(
         skipped_duplicate_count=skipped_dup_count,
         skipped_existing_count=skipped_existing_count,
         skipped_review_count=skipped_review_count,
+        skipped_invalid_count=skipped_invalid_count,
         failed_count=failed_count,
         review_required_created_count=review_created_count,
         results=results,
@@ -688,17 +778,31 @@ def _norm_header(h: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", h.lower())
 
 
-def _parse_decimal(raw: str | None, *, default: Decimal | None = None) -> Decimal | None:
+def _parse_decimal_checked(
+    raw: str | None,
+    *,
+    field_label: str,
+    max_val: Decimal | None = None,
+) -> tuple[Decimal | None, str | None]:
     if raw is None:
-        return default
+        return None, None
     cleaned = raw.strip().replace(",", "").replace("₹", "").replace("Rs.", "").replace("%", "").strip()
-    if not cleaned or cleaned in {"-", "—", "NA", "N/A", "NONE", "NULL"}:
-        return default
+    if not cleaned or cleaned.upper() in {"-", "—", "NA", "N/A", "NONE", "NULL"}:
+        return None, None
     try:
         val = Decimal(cleaned)
     except InvalidOperation:
-        return default
-    return val if val >= Decimal("0") else default
+        return None, f"{field_label} '{raw.strip()}' is not a valid number."
+    if val < Decimal("0"):
+        return None, f"{field_label} ({val}) cannot be negative."
+    if max_val is not None and val > max_val:
+        return None, f"{field_label} ({val}) cannot exceed {max_val}."
+    return val, None
+
+
+def _parse_decimal(raw: str | None, *, default: Decimal | None = None) -> Decimal | None:
+    val, _err = _parse_decimal_checked(raw, field_label="Value")
+    return val if val is not None else default
 
 
 def _parse_bool(raw: str | None, *, default: bool = True) -> bool:
@@ -773,24 +877,46 @@ def parse_spreadsheet_to_catalog_rows(
 
     parsed_rows: list[CatalogImportSourceRow] = []
     auto_serial = 1
-    for row_vals in matrix[1:]:
+    for row_idx, row_vals in enumerate(matrix[1:], start=2):
         def _cell(c_idx: int | None) -> str:
             if c_idx is None or c_idx >= len(row_vals):
                 return ""
             return row_vals[c_idx].strip()
 
-        desc = _cell(col_name)
-        if not desc:
+        raw_desc = _cell(col_name)
+        raw_sku = _cell(col_sku)
+        row_errors: list[str] = []
+
+        if not raw_desc and not any(_cell(i) for i in range(len(headers))):
             continue
+        desc = raw_desc
+        if not desc:
+            desc = f"[Missing Name Row {row_idx}]"
+            row_errors.append("Missing required Product Name / Description.")
+
+        if len(raw_sku) > 64:
+            row_errors.append("SKU exceeds maximum 64 characters.")
+
+        raw_unit = _cell(col_unit)
+        if len(raw_unit) > 32:
+            row_errors.append("Unit exceeds maximum 32 characters.")
 
         sl_val = _cell(col_sl)
         sl_no = int(Decimal(sl_val)) if sl_val.isdigit() and int(sl_val) > 0 else auto_serial
         auto_serial = max(auto_serial + 1, sl_no + 1)
 
-        gst_rate = _parse_decimal(_cell(col_gst), default=Decimal("0.00")) or Decimal("0.00")
+        gst_parsed, gst_err = _parse_decimal_checked(_cell(col_gst), field_label="GST Rate", max_val=Decimal("100"))
+        if gst_err:
+            row_errors.append(gst_err)
+        gst_rate = gst_parsed if gst_parsed is not None else Decimal("0.00")
+
         is_incl = _parse_bool(_cell(col_incl_flag), default=True)
-        rate_incl = _parse_decimal(_cell(col_rate_incl))
-        rate_excl = _parse_decimal(_cell(col_rate_excl))
+        rate_incl, rate_incl_err = _parse_decimal_checked(_cell(col_rate_incl), field_label="Purchase Price (Incl)")
+        if rate_incl_err:
+            row_errors.append(rate_incl_err)
+        rate_excl, rate_excl_err = _parse_decimal_checked(_cell(col_rate_excl), field_label="Purchase Price (Excl)")
+        if rate_excl_err:
+            row_errors.append(rate_excl_err)
 
         if rate_incl is None and rate_excl is not None:
             rate_incl = _q2(rate_excl * (Decimal("1") + gst_rate / Decimal("100")))
@@ -801,21 +927,32 @@ def parse_spreadsheet_to_catalog_rows(
             rate_incl = _ZERO_Q2
             rate_excl = _ZERO_Q2
 
+        qty_parsed, qty_err = _parse_decimal_checked(_cell(col_qty), field_label="Historical Qty")
+        if qty_err:
+            row_errors.append(qty_err)
+        amt_parsed, amt_err = _parse_decimal_checked(_cell(col_amt), field_label="Source Amount")
+        if amt_err:
+            row_errors.append(amt_err)
+        sp_parsed, sp_err = _parse_decimal_checked(_cell(col_sp), field_label="Selling Price")
+        if sp_err:
+            row_errors.append(sp_err)
+
         parsed_rows.append(
             CatalogImportSourceRow(
                 source_serial_no=sl_no,
-                requested_sku=_cell(col_sku) or None,
+                requested_sku=raw_sku[:64] or None,
                 original_description=desc[:200],
                 hsn_sac=_cell(col_hsn)[:16],
-                gst_rate=_q2(min(Decimal("100"), gst_rate)),
-                historical_qty=_q2(_parse_decimal(_cell(col_qty), default=_ZERO_Q2) or _ZERO_Q2),
-                original_unit=(_cell(col_unit) or "NOS")[:32],
-                rate_incl_tax=_q2(rate_incl),  # type: ignore[arg-type]
-                rate_excl_tax=_q2(rate_excl),  # type: ignore[arg-type]
-                source_amount=_q2(_parse_decimal(_cell(col_amt), default=_ZERO_Q2) or _ZERO_Q2),
-                handwritten_selling_price=_parse_decimal(_cell(col_sp), default=None),
+                gst_rate=_q2(min(Decimal("100"), max(Decimal("0"), gst_rate))),
+                historical_qty=_q2(qty_parsed or _ZERO_Q2),
+                original_unit=(raw_unit or "NOS")[:32],
+                rate_incl_tax=_q2(rate_incl or _ZERO_Q2),
+                rate_excl_tax=_q2(rate_excl or _ZERO_Q2),
+                source_amount=_q2(amt_parsed or _ZERO_Q2),
+                handwritten_selling_price=_q2(sp_parsed) if sp_parsed is not None else None,
                 suggested_category=_cell(col_cat) or None,
                 is_tax_inclusive=is_incl,
+                validation_errors=row_errors,
             )
         )
 

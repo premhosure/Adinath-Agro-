@@ -1,10 +1,10 @@
-"""Rotating JWT refresh token model."""
+"""Rotating JWT refresh token and active session model."""
 
 from datetime import datetime
 from typing import Any
 import uuid
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, UniqueConstraint, text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -13,7 +13,7 @@ from app.db.mixins import CreatedAtMixin, UUIDPrimaryKeyMixin
 
 
 class RefreshToken(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
-    """Hashed rotating refresh token supporting session revocation and reuse detection."""
+    """Hashed rotating refresh token supporting session tracking, revocation, and reuse detection."""
 
     __tablename__ = "refresh_tokens"
     __table_args__ = (
@@ -48,3 +48,14 @@ class RefreshToken(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         nullable=True,
     )
     device_info: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    remember_device: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false"),
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    ip_address: Mapped[str | None] = mapped_column(String(45), nullable=True)

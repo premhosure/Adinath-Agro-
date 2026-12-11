@@ -94,6 +94,7 @@ def create_journal_internal(
     user_id: uuid.UUID,
     post_immediately: bool = True,
     reversal_of_entry_id: uuid.UUID | None = None,
+    enforce_open_period: bool = True,
 ) -> JournalEntry:
     """Create and validate a balanced double-entry journal inside an active transaction."""
     if len(lines) < 2:
@@ -123,7 +124,8 @@ def create_journal_internal(
                 detail="Journal references a missing or inactive ledger account.",
             )
 
-    validate_open_posting_date(db, entry_date)
+    if post_immediately and enforce_open_period:
+        validate_open_posting_date(db, entry_date)
     now = datetime.now(timezone.utc)
     entry_number = AccountingRepository.next_journal_number(db)
     entry = JournalEntry(
@@ -1360,6 +1362,7 @@ def post_draft_journal(
             detail="Unbalanced journal entry cannot be posted.",
         )
 
+    validate_open_posting_date(db, entry.entry_date)
     entry.status = "POSTED"
     entry.posted_at = datetime.now(timezone.utc)
     entry.posted_by_user_id = current_user.id

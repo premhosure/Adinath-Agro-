@@ -12,9 +12,11 @@ import {
 import { apiDownload, apiRequest } from "../../api/client";
 import ConfirmDialog from "../ConfirmDialog";
 import { formatPrice, formatQuantity } from "../../utils/formatters";
+import { computeCatalogImportEligibility } from "../../utils/inventoryHelpers";
 
 export default function BulkImportPanel({ onImported, initialView = "import" }) {
   const fileInputRef = useRef(null);
+  const commitLockRef = useRef(false);
   const [subView, setSubView] = useState(initialView); // 'import' | 'history'
   const [sourceMode, setSourceMode] = useState("pdf_catalog_110"); // 'pdf_catalog_110' | 'custom'
   const [sourceDocument, setSourceDocument] = useState("");
@@ -104,6 +106,7 @@ export default function BulkImportPanel({ onImported, initialView = "import" }) 
         handwritten_selling_price: r.handwritten_selling_price,
         suggested_category: r.target_category_name,
         is_tax_inclusive: r.is_tax_inclusive,
+        validation_errors: r.invalid_reasons || [],
       }));
       setSourceMode("custom");
       setSourceDocument(data.summary?.source_document || file.name);
@@ -126,6 +129,7 @@ export default function BulkImportPanel({ onImported, initialView = "import" }) 
       if (filterMode === "review" && !row.review_required) return false;
       if (filterMode === "duplicate" && row.action !== "DUPLICATE") return false;
       if (filterMode === "existing" && row.action !== "SKIP_EXISTING") return false;
+      if (filterMode === "invalid" && row.action !== "INVALID") return false;
       if (!q) return true;
       return (
         String(row.source_serial_no).includes(q) ||
@@ -138,11 +142,15 @@ export default function BulkImportPanel({ onImported, initialView = "import" }) 
   }, [preview, filterMode, searchText]);
 
   const summary = preview?.summary;
-  const eligibleCount = (preview?.rows || []).filter(
-    (r) => r.action === "CREATE" && (includeReviewRows || !r.review_required)
-  ).length;
+  const eligibility = useMemo(
+    () => computeCatalogImportEligibility(preview, includeReviewRows),
+    [preview, includeReviewRows]
+  );
+  const eligibleCount = eligibility.eligibleCount;
 
   async function handleCommit() {
+    if (commitLockRef.current || eligibleCount === 0) return;
+    commitLockRef.current = true;
     setConfirmOpen(false);
     setCommitting(true);
     setError("");
@@ -183,6 +191,7 @@ export default function BulkImportPanel({ onImported, initialView = "import" }) 
     } catch (err) {
       setError(err?.message || "Failed to commit catalog import.");
     } finally {
+      commitLockRef.current = false;
       setCommitting(false);
     }
   }
@@ -261,25 +270,44 @@ export default function BulkImportPanel({ onImported, initialView = "import" }) 
       {commitResult && (
         <div
           style={{
-            background: "#ECFDF5",
-            borderColor: "#A7F3D0",
-            color: "#065F46",
-            display: "flex",
-            alignItems: "center",
+            background: commitResult.failed_count > 0 ? "#FFFBEB" : "#ECFDF5",
+            borderColor: commitResult.failed_count > 0 ? "#FDE68A" : "#A7F3D0",
+            color: commitResult.failed_count > 0 ? "#92400E" : "#065F46",
+            display: "grid",
             gap: 8,
             padding: "10px 12px",
             borderRadius: "var(--radius-sm)",
-            border: "1px solid #A7F3D0",
+            border: "1px solid",
           }}
         >
-          <CheckCircle2 size={16} />
-          <span>
-            Import completed: <strong>{commitResult.created_count}</strong> created (0.000 opening stock),{" "}
-            <strong>{commitResult.skipped_duplicate_count}</strong> duplicate skipped,{" "}
-            <strong>{commitResult.skipped_existing_count}</strong> existing preserved,{" "}
-            <strong>{commitResult.review_required_created_count}</strong> review-flagged,{" "}
-            <strong>{commitResult.failed_count}</strong> failed.
-          </span>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <CheckCircle2 size={16} />
+            <span>
+              Import summary: <strong>{commitResult.created_count}</strong> created (0.000 opening stock),{" "}
+              <strong>{commitResult.skipped_existing_count}</strong> existing preserved,{" "}
+              <strong>{commitResult.skipped_duplicate_count}</strong> duplicate skipped,{" "}
+              <strong>{commitResult.skipped_review_count}</strong> review skipped,{" "}
+              <strong>{commitResult.skipped_invalid_count || 0}</strong> invalid skipped,{" "}
+              <strong>{commitResult.failed_count}</strong> failed.
+            </span>
+          </div>
+          {(commitResult.results || []).some((r) =>
+            ["FAILED", "SKIPPED_INVALID", "SKIPPED_REVIEW"].includes(r.status)
+          ) && (
+            <div style={{ fontSize: "0.78rem", background: "#FFFFFF", borderRadius: 4, padding: 8, border: "1px solid var(--border-subtle)" }}>
+              <strong>Row-level Outcomes Requiring Attention:</strong>
+              <ul style={{ margin: "4px 0 0 18px", padding: 0 }}>
+                {commitResult.results
+                  .filter((r) => ["FAILED", "SKIPPED_INVALID", "SKIPPED_REVIEW"].includes(r.status))
+                  .slice(0, 20)
+                  .map((r) => (
+                    <li key={`${r.source_serial_no}-${r.target_sku}-${r.status}`}>
+                      <span className="num">Sl. #{r.source_serial_no} ({r.target_sku})</span> [{r.status}]: {r.message}
+                    </li>
+                  ))}
+              </ul>
+            </div>
+          )}
         </div>
       )}
 
@@ -357,9 +385,9 @@ export default function BulkImportPanel({ onImported, initialView = "import" }) 
               <div className="detail-value num">{summary.total_rows}</div>
             </div>
             <div className="detail-item">
-              <div className="detail-label">To Create</div>
+              <div className="detail-label">New Eligible</div>
               <div className="detail-value num" style={{ color: "#123B63" }}>
-                {summary.to_create_count}
+                {eligibleCount} ({eligibility.newCleanCount} clean + {eligibility.newReviewCount} review)
               </div>
             </div>
             <div className="detail-item">
@@ -369,7 +397,13 @@ export default function BulkImportPanel({ onImported, initialView = "import" }) 
               </div>
             </div>
             <div className="detail-item">
-              <div className="detail-label">Review Required</div>
+              <div className="detail-label">Invalid Rows</div>
+              <div className="detail-value num" style={{ color: eligibility.invalidCount > 0 ? "#B91C1C" : "var(--text-muted)" }}>
+                {eligibility.invalidCount}
+              </div>
+            </div>
+            <div className="detail-item">
+              <div className="detail-label">Review Notes</div>
               <div className="detail-value num" style={{ color: "#B45309" }}>
                 {summary.review_required_count} ({summary.missing_selling_price_count} blank SP)
               </div>
@@ -381,6 +415,25 @@ export default function BulkImportPanel({ onImported, initialView = "import" }) 
               </div>
             </div>
           </div>
+
+          {eligibleCount === 0 && eligibility.zeroEligibleReason && (
+            <div
+              className="alert"
+              style={{
+                background: "#F8FAFC",
+                border: "1px solid var(--border-subtle)",
+                color: "var(--text-primary)",
+                display: "flex",
+                alignItems: "flex-start",
+                gap: 8,
+              }}
+            >
+              <AlertCircle size={16} style={{ marginTop: 2, flexShrink: 0, color: "#2867A5" }} />
+              <div style={{ fontSize: "0.84rem" }}>
+                <strong>Nothing queued to import:</strong> {eligibility.zeroEligibleReason}
+              </div>
+            </div>
+          )}
 
           <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
             <div className="input-icon-wrap" style={{ flex: "1 1 240px" }}>
@@ -396,15 +449,16 @@ export default function BulkImportPanel({ onImported, initialView = "import" }) 
 
             <select
               className="select"
-              style={{ width: 185 }}
+              style={{ width: 205 }}
               value={filterMode}
               onChange={(e) => setFilterMode(e.target.value)}
             >
               <option value="all">All Source Rows ({summary.total_rows})</option>
-              <option value="create">To Create ({summary.to_create_count})</option>
+              <option value="create">New Eligible ({summary.to_create_count})</option>
               <option value="review">Review Required ({summary.review_required_count})</option>
               <option value="duplicate">Duplicates ({summary.duplicate_count})</option>
               <option value="existing">Already Exists ({summary.matched_existing_count})</option>
+              <option value="invalid">Invalid Rows ({eligibility.invalidCount})</option>
             </select>
 
             <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.82rem", cursor: "pointer" }}>
@@ -413,7 +467,7 @@ export default function BulkImportPanel({ onImported, initialView = "import" }) 
                 checked={includeReviewRows}
                 onChange={(e) => setIncludeReviewRows(e.target.checked)}
               />
-              Include review-flagged rows
+              Include review-flagged rows ({eligibility.newReviewCount} new)
             </label>
 
             <button
@@ -488,8 +542,14 @@ export default function BulkImportPanel({ onImported, initialView = "import" }) 
                         {row.action === "CREATE" && <span className="badge badge-success">CREATE</span>}
                         {row.action === "DUPLICATE" && <span className="badge badge-warn">DUPLICATE</span>}
                         {row.action === "SKIP_EXISTING" && <span className="badge badge-neutral">EXISTS</span>}
+                        {row.action === "INVALID" && <span className="badge badge-danger">INVALID</span>}
                         {row.review_required && <span className="badge badge-warn">REVIEW</span>}
                       </div>
+                      {(row.invalid_reasons || []).length > 0 && (
+                        <div style={{ fontSize: "0.72rem", color: "#B91C1C", marginTop: 3 }}>
+                          {row.invalid_reasons.join(" · ")}
+                        </div>
+                      )}
                       {row.review_reasons.length > 0 && (
                         <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", marginTop: 3 }}>
                           {row.review_reasons.join(" · ")}

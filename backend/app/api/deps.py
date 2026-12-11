@@ -1,8 +1,9 @@
-"""Shared FastAPI route dependencies for authentication and RBAC."""
+"""Shared FastAPI route dependencies for authentication, session checks, and RBAC."""
 
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
+import uuid
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -13,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.core.security import decode_access_token
 from app.db.session import get_db
-from app.models.auth import User
+from app.models.auth import RefreshToken, User
 from app.services.auth import get_user_permissions, get_user_roles
 
 _bearer_scheme = HTTPBearer(auto_error=False)
@@ -24,7 +25,7 @@ def get_current_user(
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> User:
-    """Validate Bearer JWT, enforce inactivity timeout, and return the active User."""
+    """Validate Bearer JWT, active session, revocation timestamp, and inactivity timeout."""
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -55,6 +56,39 @@ def get_current_user(
             detail="User account is temporarily locked.",
         )
 
+    if user.sessions_revoked_at is not None and token_payload.iat is not None:
+        if token_payload.iat < int(user.sessions_revoked_at.timestamp()):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session has been revoked; please sign in again.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+    if token_payload.sid:
+        try:
+            family_uuid = uuid.UUID(token_payload.sid)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid session identifier.",
+                headers={"WWW-Authenticate": "Bearer"},
+            ) from exc
+
+        active_session = db.scalar(
+            select(RefreshToken.id).where(
+                RefreshToken.user_id == user.id,
+                RefreshToken.family_id == family_uuid,
+                RefreshToken.revoked_at.is_(None),
+                RefreshToken.expires_at > now,
+            )
+        )
+        if active_session is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session revoked or expired; please sign in again.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
     if user.last_activity_at is not None:
         inactivity_limit = timedelta(minutes=settings.INACTIVITY_TIMEOUT_MINUTES)
         if now - user.last_activity_at > inactivity_limit:
@@ -66,6 +100,7 @@ def get_current_user(
 
     user.last_activity_at = now
     db.commit()
+    setattr(user, "_current_sid", token_payload.sid)
     return user
 
 
@@ -89,7 +124,7 @@ def require_roles(*allowed_roles: str) -> Callable[[User, Session], User]:
 
 
 def require_permission(module: str, action: str) -> Callable[[User, Session], User]:
-    """Enforce fine-grained RBAC module:action permission on a route."""
+    """Enforce fine-grained configurable RBAC module:action permission on a route."""
     required = f"{module.strip().lower()}:{action.strip().lower()}"
 
     def _checker(
@@ -97,7 +132,7 @@ def require_permission(module: str, action: str) -> Callable[[User, Session], Us
         db: Annotated[Session, Depends(get_db)],
     ) -> User:
         roles = get_user_roles(db, current_user.id)
-        if "owner" in roles or "admin" in roles:
+        if "owner" in roles:
             return current_user
         perms = set(get_user_permissions(db, current_user.id, roles=roles))
         if required not in perms:

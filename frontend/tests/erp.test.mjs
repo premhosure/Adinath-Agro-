@@ -14,6 +14,19 @@ import {
 } from "../src/utils/formatters.js";
 import { buildVisiblePages } from "../src/utils/pagination.js";
 import {
+  describeUserAgent,
+  formatRoleLabel,
+  hasAuthPermission,
+  normalizeIndianPhoneInput,
+  validatePasswordStrength,
+} from "../src/utils/authHelpers.js";
+import {
+  buildInitialWizard,
+  computeCatalogImportEligibility,
+  resolveWizardStepTransition,
+  validateWizardStep,
+} from "../src/utils/inventoryHelpers.js";
+import {
   CASH_DENOMINATIONS,
   computeDenominationTotal,
   getReconBadgeClass,
@@ -25,6 +38,13 @@ import {
   formatSignedBalance,
   getAgeingBadgeClass,
 } from "../src/utils/ledgerHelpers.js";
+import {
+  buildIndianFiscalYearPreset,
+  formatFiscalAuditAction,
+  getDefaultIndianFiscalYearStart,
+  getFiscalStatusBadge,
+  validateFiscalYearForm,
+} from "../src/utils/fiscalHelpers.js";
 
 test("formatCurrency, formatPrice, and formatQuantity format INR values safely", () => {
   assert.equal(formatPrice(1234.5), "1,234.50");
@@ -197,4 +217,159 @@ test("cashBankHelpers compute denominations, badges, and masked account numbers"
   assert.equal(maskAccountDisplay("123456789012"), "XXXXXXXX9012");
   assert.equal(maskAccountDisplay("1234"), "XXXX1234");
   assert.equal(maskAccountDisplay(""), "—");
+});
+
+test("authHelpers validate passwords, normalize Indian mobile numbers, check RBAC, and parse user agents", () => {
+  assert.match(validatePasswordStrength("short", "short"), /at least 8 characters/);
+  assert.match(validatePasswordStrength("lowercase123", "lowercase123"), /uppercase letter/);
+  assert.match(validatePasswordStrength("PasswordOnly", "PasswordOnly"), /digit/);
+  assert.match(validatePasswordStrength("StrongPass1", "Mismatch2"), /do not match/);
+  assert.equal(validatePasswordStrength("StrongPass1", "StrongPass1"), null);
+
+  assert.deepEqual(normalizeIndianPhoneInput("9876543210"), { normalized: "+919876543210", error: null });
+  assert.deepEqual(normalizeIndianPhoneInput("098765-43210"), { normalized: "+919876543210", error: null });
+  assert.equal(normalizeIndianPhoneInput("1234567890").normalized, null);
+
+  assert.equal(hasAuthPermission({ roles: ["owner"], permissions: [] }, "users:manage"), true);
+  assert.equal(hasAuthPermission({ roles: ["admin"], permissions: ["users:view"] }, "users:manage"), false);
+  assert.equal(hasAuthPermission({ roles: ["sales_staff"], permissions: ["billing:create"] }, "billing:create"), true);
+
+  assert.equal(formatRoleLabel("sales_staff"), "Sales Staff");
+  assert.equal(describeUserAgent("Mozilla/5.0 (Windows NT 10.0) Chrome/130.0.0.0"), "Google Chrome on Windows");
+});
+
+test("inventoryHelpers validate wizard step transitions, conversions, opening stock, and PDF import eligibility", () => {
+  const cats = [{ id: "cat-1", name: "Fertilizers" }];
+  const form = buildInitialWizard(cats);
+
+  // Blocked moving from step 0 -> step 2 when required SKU/Name missing
+  const failStep0 = resolveWizardStepTransition(0, 2, form);
+  assert.equal(failStep0.allowed, false);
+  assert.equal(failStep0.nextStep, 0);
+  assert.match(failStep0.fieldErrors.sku, /SKU is required/);
+
+  // Valid Step 0 & Step 1 (with secondary units optional or valid positive factor)
+  const validForm = {
+    ...form,
+    sku: "WIZ-001",
+    name: "Test Agro Fertilizer",
+    base_uom: "bag",
+    purchase_uom: "Case",
+    purchase_uom_factor: "10",
+    sales_uom: "",
+    sales_uom_factor: "",
+  };
+  const jumpToPrice = resolveWizardStepTransition(1, 2, validForm);
+  assert.equal(jumpToPrice.allowed, true);
+  assert.equal(jumpToPrice.nextStep, 2);
+
+  // Direct jump from Units & Conversions (1) -> Opening Stock (3) works when Pricing defaults are valid
+  const jumpToOpening = resolveWizardStepTransition(1, 3, validForm);
+  assert.equal(jumpToOpening.allowed, true);
+  assert.equal(jumpToOpening.nextStep, 3);
+
+  // Invalid factor on Units & Conversions blocks progression with field-level error
+  const badFactorForm = { ...validForm, purchase_uom_factor: "0" };
+  const failUnits = resolveWizardStepTransition(1, 2, badFactorForm);
+  assert.equal(failUnits.allowed, false);
+  assert.equal(failUnits.nextStep, 1);
+  assert.match(failUnits.fieldErrors.purchase_uom_factor, /positive conversion factor/);
+
+  // Moving backward never loses validation or blocks navigation
+  const back = resolveWizardStepTransition(3, 1, badFactorForm);
+  assert.equal(back.allowed, true);
+  assert.equal(back.nextStep, 1);
+
+  // Zero opening stock does not block Opening Stock -> Review & Confirm (3 -> 4)
+  const toReviewNoStock = resolveWizardStepTransition(3, 4, validForm);
+  assert.equal(toReviewNoStock.allowed, true);
+  assert.equal(toReviewNoStock.nextStep, 4);
+
+  // Batch & expiry opening stock rules enforce batch number and future expiry date
+  const batchOpenForm = {
+    ...validForm,
+    track_batch: true,
+    track_expiry: true,
+    include_opening_stock: true,
+    opening_quantity: "5",
+    opening_effective_date: "2026-06-01",
+    opening_batch_number: "",
+    opening_expiry_date: "2026-05-01",
+  };
+  const openCheck = validateWizardStep(3, batchOpenForm);
+  assert.match(openCheck.fieldErrors.opening_batch_number, /Batch number is required/);
+  assert.match(openCheck.fieldErrors.opening_expiry_date, /later than the opening stock effective date/);
+
+  // PDF 109 existing + 1 duplicate yields clear explanation for 0 eligible
+  const pdf110Zero = computeCatalogImportEligibility(
+    {
+      summary: {
+        duplicate_details: ["Sl. #7 Strike (IIL) 500 Gm -> duplicate of Sl. #13 (PDF-013)"],
+      },
+      rows: [
+        ...Array.from({ length: 109 }, (_, idx) => ({
+          source_serial_no: idx + 1,
+          action: "SKIP_EXISTING",
+          review_required: idx === 7,
+        })),
+        {
+          source_serial_no: 7,
+          original_description: "Strike (IIL) 500 Gm",
+          action: "DUPLICATE",
+          review_required: true,
+          duplicate_of_serial_no: 13,
+          duplicate_of_sku: "PDF-013",
+        },
+      ],
+    },
+    true
+  );
+  assert.equal(pdf110Zero.eligibleCount, 0);
+  assert.equal(pdf110Zero.existingCount, 109);
+  assert.equal(pdf110Zero.duplicateCount, 1);
+  assert.match(pdf110Zero.zeroEligibleReason, /109 unique product/);
+  assert.match(pdf110Zero.zeroEligibleReason, /Sl\. #7/);
+
+  // Mixed clean, review-flagged, and invalid eligibility counts
+  const mixedPreview = {
+    summary: {},
+    rows: [
+      { source_serial_no: 1, action: "CREATE", review_required: false },
+      { source_serial_no: 2, action: "CREATE", review_required: true },
+      { source_serial_no: 3, action: "INVALID", review_required: false },
+    ],
+  };
+  assert.equal(computeCatalogImportEligibility(mixedPreview, true).eligibleCount, 2);
+  assert.equal(computeCatalogImportEligibility(mixedPreview, false).eligibleCount, 1);
+  assert.equal(computeCatalogImportEligibility(mixedPreview, true).invalidCount, 1);
+});
+
+test("fiscalHelpers compute Indian FY presets, validation, badges, and audit action labels", () => {
+  assert.equal(getDefaultIndianFiscalYearStart(new Date(2026, 3, 1)), 2026); // April 1 -> FY 2026-27
+  assert.equal(getDefaultIndianFiscalYearStart(new Date(2027, 2, 31)), 2026); // March 31 -> FY 2026-27
+
+  const preset = buildIndianFiscalYearPreset(2026);
+  assert.deepEqual(preset, {
+    indian_start_year: 2026,
+    start_date: "2026-04-01",
+    end_date: "2027-03-31",
+    code: "FY2026-27",
+    name: "FY 2026-27",
+  });
+  assert.equal(buildIndianFiscalYearPreset(1990), null);
+
+  assert.equal(getFiscalStatusBadge("ACTIVE"), "badge-success");
+  assert.equal(getFiscalStatusBadge("OPEN"), "badge-success");
+  assert.equal(getFiscalStatusBadge("UPCOMING"), "badge-info");
+  assert.equal(getFiscalStatusBadge("CLOSED"), "badge-neutral");
+
+  assert.match(
+    validateFiscalYearForm({ mode: "custom", start_date: "2026-04-01", end_date: "2026-03-31" }),
+    /later than start date/
+  );
+  assert.equal(
+    validateFiscalYearForm({ mode: "custom", start_date: "2026-04-01", end_date: "2027-03-31" }),
+    null
+  );
+  assert.equal(formatFiscalAuditAction("ACCOUNTING_PERIOD_REOPENED"), "Accounting Period Reopened");
 });

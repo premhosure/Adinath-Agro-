@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import require_permission
 from app.db.session import get_db
 from app.models.auth import User
+from app.schemas.accounting import BankAccountResponse
 from app.schemas.inventory import SupplierPriceHistoryItemResponse
 from app.schemas.purchasing import (
     GrnCreate,
@@ -62,6 +63,7 @@ from app.services.purchasing import (
     update_purchase_order,
     update_supplier,
 )
+from app.services.accounting import list_bank_accounts
 from app.services.purchasing_ap import (
     allocate_supplier_payment,
     create_purchase_return,
@@ -566,3 +568,15 @@ def reverse_purchase_return_route(
     db: Annotated[Session, Depends(get_db)],
 ) -> PurchaseReturnResponse:
     return reverse_purchase_return(db, return_id=return_id, payload=payload, current_user=current_user)
+
+
+@router.get(
+    "/bank-accounts",
+    response_model=list[BankAccountResponse],
+    summary="List configured bank accounts for supplier payments",
+)
+def read_purchasing_bank_accounts(
+    _user: Annotated[User, Depends(require_permission("purchasing", "view"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> list[BankAccountResponse]:
+    return list_bank_accounts(db)

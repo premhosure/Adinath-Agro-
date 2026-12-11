@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, X } from "lucide-react";
 import { apiRequest } from "../../api/client";
 import { formatPrice } from "../../utils/formatters";
@@ -15,6 +15,8 @@ export default function SupplierPaymentModal({
   const [supplierId, setSupplierId] = useState("");
   const [paymentDate, setPaymentDate] = useState(new Date().toISOString().slice(0, 10));
   const [paymentMode, setPaymentMode] = useState("BANK");
+  const [bankAccountId, setBankAccountId] = useState("");
+  const [bankAccounts, setBankAccounts] = useState([]);
   const [referenceNumber, setReferenceNumber] = useState("");
   const [totalAmount, setTotalAmount] = useState("");
   const [notes, setNotes] = useState("");
@@ -23,9 +25,14 @@ export default function SupplierPaymentModal({
   const [idemKey, setIdemKey] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const wasOpenRef = useRef(false);
+  const submitLockRef = useRef(false);
 
   useEffect(() => {
-    if (!isOpen) return;
+    const justOpened = isOpen && !wasOpenRef.current;
+    wasOpenRef.current = isOpen;
+    if (!justOpened) return;
+
     setError("");
     const today = new Date().toISOString().slice(0, 10);
     setPaymentDate(today);
@@ -39,6 +46,7 @@ export default function SupplierPaymentModal({
       setSupplierId(allocatingPayment.supplier_id);
       setTotalAmount(String(Number(allocatingPayment.unallocated_amount || 0)));
       setPaymentMode(allocatingPayment.payment_mode || "BANK");
+      setBankAccountId(allocatingPayment.bank_account_id || "");
       setReferenceNumber(allocatingPayment.reference_number || "");
       setNotes("");
       setAllocMap({});
@@ -58,6 +66,16 @@ export default function SupplierPaymentModal({
       setNotes("");
       setAllocMap({});
     }
+
+    apiRequest("/api/purchasing/bank-accounts")
+      .then((list) => {
+        const active = (list || []).filter((acc) => acc.is_active);
+        setBankAccounts(active);
+        if (!allocatingPayment && active.length > 0) {
+          setBankAccountId(active[0].id);
+        }
+      })
+      .catch(() => setBankAccounts([]));
   }, [allocatingPayment, initialBill, initialSupplierId, isOpen, suppliers]);
 
   useEffect(() => {
@@ -88,6 +106,8 @@ export default function SupplierPaymentModal({
 
   async function handleSubmit(e) {
     e.preventDefault();
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
     setSubmitting(true);
     setError("");
     try {
@@ -98,6 +118,9 @@ export default function SupplierPaymentModal({
       if (allocatingPayment) {
         if (allocations.length === 0) {
           throw new Error("Specify at least one bill allocation amount.");
+        }
+        if (allocatedSum > Number(allocatingPayment.unallocated_amount || 0) + 0.001) {
+          throw new Error("Total allocated amount exceeds remaining advance balance.");
         }
         const res = await apiRequest(`/api/purchasing/payments/${allocatingPayment.id}/allocate`, {
           method: "POST",
@@ -111,17 +134,31 @@ export default function SupplierPaymentModal({
         await onSaved(res);
       } else {
         if (!supplierId) throw new Error("Please select a supplier.");
-        if (!(Number(totalAmount) > 0)) throw new Error("Payment amount must be greater than zero.");
+        const amtNum = Number(totalAmount);
+        if (!Number.isFinite(amtNum) || amtNum <= 0) {
+          throw new Error("Payment amount must be greater than zero.");
+        }
+        if (allocatedSum > amtNum + 0.001) {
+          throw new Error("Allocated bill amounts cannot exceed total payment amount.");
+        }
+        const backendMode = paymentMode === "NEFT" || paymentMode === "RTGS" ? "BANK" : paymentMode;
+        const cleanNotes = notes.trim();
+        const taggedNotes =
+          (paymentMode === "NEFT" || paymentMode === "RTGS") && !cleanNotes.toUpperCase().includes(paymentMode)
+            ? `[${paymentMode}] ${cleanNotes}`.trim()
+            : cleanNotes || null;
+
         const res = await apiRequest("/api/purchasing/payments", {
           method: "POST",
           headers: { "Idempotency-Key": idemKey },
           body: {
             supplier_id: supplierId,
             payment_date: paymentDate,
-            payment_mode: paymentMode,
+            payment_mode: backendMode,
+            bank_account_id: backendMode === "CASH" ? null : bankAccountId || null,
             reference_number: referenceNumber.trim() || null,
             total_amount: String(totalAmount),
-            notes: notes.trim() || null,
+            notes: taggedNotes,
             idempotency_key: idemKey,
             allocations,
           },
@@ -132,6 +169,7 @@ export default function SupplierPaymentModal({
     } catch (err) {
       setError(err.message || "Unable to record supplier payment.");
     } finally {
+      submitLockRef.current = false;
       setSubmitting(false);
     }
   }
@@ -208,36 +246,60 @@ export default function SupplierPaymentModal({
             </div>
 
             {!allocatingPayment && (
-              <div className="form-grid-3" style={{ marginBottom: 12 }}>
-                <div className="field">
-                  <label>Payment Mode</label>
-                  <select className="select" value={paymentMode} onChange={(e) => setPaymentMode(e.target.value)}>
-                    <option value="CASH">Cash</option>
-                    <option value="BANK">Bank Transfer / NEFT / RTGS</option>
-                    <option value="UPI">UPI</option>
-                    <option value="CHEQUE">Cheque</option>
-                    <option value="OTHER">Other</option>
-                  </select>
+              <>
+                <div className="form-grid-3" style={{ marginBottom: 12 }}>
+                  <div className="field">
+                    <label>Payment Mode</label>
+                    <select className="select" value={paymentMode} onChange={(e) => setPaymentMode(e.target.value)}>
+                      <option value="CASH">Cash</option>
+                      <option value="UPI">UPI</option>
+                      <option value="BANK">Bank Transfer</option>
+                      <option value="NEFT">NEFT</option>
+                      <option value="RTGS">RTGS</option>
+                      <option value="CHEQUE">Cheque</option>
+                      <option value="OTHER">Other</option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>Reference / UTR / Cheque No.</label>
+                    <input
+                      className="input"
+                      value={referenceNumber}
+                      onChange={(e) => setReferenceNumber(e.target.value)}
+                      placeholder="UTR or Cheque No."
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Notes</label>
+                    <input
+                      className="input"
+                      value={notes}
+                      onChange={(e) => setNotes(e.target.value)}
+                      placeholder="Payment / advance remark"
+                    />
+                  </div>
                 </div>
-                <div className="field">
-                  <label>Reference / UTR / Cheque No.</label>
-                  <input
-                    className="input"
-                    value={referenceNumber}
-                    onChange={(e) => setReferenceNumber(e.target.value)}
-                    placeholder="UTR or Cheque No."
-                  />
-                </div>
-                <div className="field">
-                  <label>Notes</label>
-                  <input
-                    className="input"
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Payment / advance remark"
-                  />
-                </div>
-              </div>
+
+                {paymentMode !== "CASH" && (
+                  <div className="field" style={{ marginBottom: 12 }}>
+                    <label>Bank Account (for Bank Book &amp; Reconciliation)</label>
+                    <select
+                      className="select"
+                      value={bankAccountId}
+                      onChange={(e) => setBankAccountId(e.target.value)}
+                    >
+                      <option value="">General Bank GL (1020) — No Specific Bank Subledger</option>
+                      {bankAccounts.map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.account_name}
+                          {acc.bank_name ? ` — ${acc.bank_name}` : ""}
+                          {acc.masked_account_number ? ` (${acc.masked_account_number})` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </>
             )}
 
             <div style={{ marginBottom: 8, display: "flex", justifyContent: "space-between", fontSize: "0.82rem" }}>

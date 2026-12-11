@@ -9,23 +9,35 @@ export const AUTH_EXPIRED_EVENT = "adinath:auth-expired";
 let inFlightRefreshPromise = null;
 
 export function getAccessToken() {
-  return localStorage.getItem(ACCESS_TOKEN_KEY);
+  return sessionStorage.getItem(ACCESS_TOKEN_KEY) || localStorage.getItem(ACCESS_TOKEN_KEY);
 }
 
 export function getRefreshToken() {
-  return localStorage.getItem(REFRESH_TOKEN_KEY);
+  return sessionStorage.getItem(REFRESH_TOKEN_KEY) || localStorage.getItem(REFRESH_TOKEN_KEY);
 }
 
-export function setAuthTokens(accessToken, refreshToken) {
-  localStorage.setItem(ACCESS_TOKEN_KEY, accessToken);
+export function setAuthTokens(accessToken, refreshToken, rememberDevice = null) {
+  const usePersistent =
+    rememberDevice !== null
+      ? Boolean(rememberDevice)
+      : Boolean(localStorage.getItem(REFRESH_TOKEN_KEY) || localStorage.getItem(ACCESS_TOKEN_KEY));
+
+  const target = usePersistent ? localStorage : sessionStorage;
+  const other = usePersistent ? sessionStorage : localStorage;
+
+  target.setItem(ACCESS_TOKEN_KEY, accessToken);
   if (refreshToken) {
-    localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken);
+    target.setItem(REFRESH_TOKEN_KEY, refreshToken);
   }
+  other.removeItem(ACCESS_TOKEN_KEY);
+  other.removeItem(REFRESH_TOKEN_KEY);
 }
 
 export function clearAuthTokens() {
   localStorage.removeItem(ACCESS_TOKEN_KEY);
   localStorage.removeItem(REFRESH_TOKEN_KEY);
+  sessionStorage.removeItem(ACCESS_TOKEN_KEY);
+  sessionStorage.removeItem(REFRESH_TOKEN_KEY);
 }
 
 export class ApiError extends Error {

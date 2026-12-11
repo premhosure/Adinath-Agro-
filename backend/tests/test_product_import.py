@@ -428,3 +428,132 @@ def test_draft_po_and_draft_invoice_deletion_guards(
         },
     ).json()
     assert api_client.delete(f"/api/billing/invoices/{inv_post['id']}", headers=headers).status_code == 409
+
+
+def test_csv_upload_invalid_rows_review_flag_filtering_and_zero_stock(
+    api_client: TestClient,
+    db_session: Session,
+) -> None:
+    """Verify CSV upload surfaces INVALID rows cleanly, separates clean/review eligibility, and keeps 0 stock."""
+    headers = _create_owner(db_session, api_client)
+    suffix = uuid.uuid4().hex[:6].upper()
+
+    # Seed one existing product to verify existing preservation + skip
+    api_client.post(
+        "/api/inventory/products",
+        headers=headers,
+        json={
+            "sku": f"EXIST-{suffix}",
+            "name": f"Existing Seed {suffix}",
+            "base_uom": "Kg",
+            "gst_rate": "5.00",
+            "default_purchase_price": "100.0000",
+            "default_sale_price": "150.0000",
+        },
+    )
+
+    csv_body = "\n".join(
+        [
+            "Sl No,SKU,Product Name,Category,HSN/SAC,GST Rate %,Unit,Purchase Price,Selling Price,Tax Inclusive",
+            f"1,CLN-{suffix},Clean Nutrient {suffix},Fertilizers,31059090,5,Bag,300,380,TRUE",
+            f"2,REV-{suffix},Review Blank SP {suffix},Fertilizers,31059090,5,Bag,200,,TRUE",
+            f"3,BAD-{suffix},Invalid GST And Cost {suffix},Fertilizers,31059090,150,Bag,-50,120,TRUE",
+            f"4,NONAME-{suffix},,Fertilizers,31059090,5,Bag,100,120,TRUE",
+            f"5,EXIST-{suffix},Existing Seed {suffix},Fertilizers,31059090,5,Kg,999,999,TRUE",
+        ]
+    ).encode("utf-8")
+
+    prev_resp = api_client.post(
+        "/api/inventory/products/import/upload-preview",
+        headers=headers,
+        files={"file": (f"catalog_{suffix}.csv", csv_body, "text/csv")},
+    )
+    assert prev_resp.status_code == 200, prev_resp.text
+    prev = prev_resp.json()
+    summary = prev["summary"]
+    rows_by_sl = {r["source_serial_no"]: r for r in prev["rows"]}
+
+    assert summary["total_rows"] == 5
+    assert summary["invalid_count"] == 2
+    assert summary["new_clean_count"] == 1
+    assert summary["new_review_required_count"] == 1
+    assert summary["matched_existing_count"] == 1
+
+    assert rows_by_sl[1]["action"] == "CREATE"
+    assert rows_by_sl[1]["review_required"] is False
+    assert rows_by_sl[2]["action"] == "CREATE"
+    assert rows_by_sl[2]["review_required"] is True
+    assert rows_by_sl[3]["action"] == "INVALID"
+    assert any("GST Rate" in e for e in rows_by_sl[3]["invalid_reasons"])
+    assert any("cannot be negative" in e for e in rows_by_sl[3]["invalid_reasons"])
+    assert rows_by_sl[4]["action"] == "INVALID"
+    assert any("Product Name" in e for e in rows_by_sl[4]["invalid_reasons"])
+    assert rows_by_sl[5]["action"] == "SKIP_EXISTING"
+
+    custom_rows = [
+        {
+            "source_serial_no": r["source_serial_no"],
+            "requested_sku": r["target_sku"],
+            "original_description": r["original_description"],
+            "hsn_sac": r["hsn_sac"],
+            "gst_rate": r["gst_rate"],
+            "historical_qty": r["historical_qty"],
+            "original_unit": r["original_unit"],
+            "rate_incl_tax": r["rate_incl_tax"],
+            "rate_excl_tax": r["rate_excl_tax"],
+            "source_amount": r["source_amount"],
+            "handwritten_selling_price": r["handwritten_selling_price"],
+            "suggested_category": r["target_category_name"],
+            "is_tax_inclusive": r["is_tax_inclusive"],
+            "validation_errors": r["invalid_reasons"],
+        }
+        for r in prev["rows"]
+    ]
+
+    # Commit excluding review-flagged rows -> creates ONLY Sl. 1; skips review, invalid, existing
+    c1 = api_client.post(
+        "/api/inventory/products/import/commit",
+        headers=headers,
+        json={
+            "source": "custom",
+            "source_document": f"catalog_{suffix}.csv",
+            "rows": custom_rows,
+            "confirmed": True,
+            "include_review_rows": False,
+        },
+    )
+    assert c1.status_code == 200, c1.text
+    r1 = c1.json()
+    assert r1["created_count"] == 1
+    assert r1["skipped_review_count"] == 1
+    assert r1["skipped_invalid_count"] == 2
+    assert r1["skipped_existing_count"] == 1
+
+    # Commit WITH review-flagged rows enabled -> creates ONLY Sl. 2; preserves Sl. 1 & 5, keeps 0 opening stock
+    c2 = api_client.post(
+        "/api/inventory/products/import/commit",
+        headers=headers,
+        json={
+            "source": "custom",
+            "source_document": f"catalog_{suffix}.csv",
+            "rows": custom_rows,
+            "confirmed": True,
+            "include_review_rows": True,
+        },
+    )
+    assert c2.status_code == 200, c2.text
+    r2 = c2.json()
+    assert r2["created_count"] == 1
+    assert r2["skipped_existing_count"] == 2
+    assert r2["skipped_invalid_count"] == 2
+
+    # Verify zero opening stock & existing product not overwritten
+    existing_prod = db_session.scalar(select(Product).where(Product.sku == f"EXIST-{suffix}"))
+    assert existing_prod is not None
+    assert existing_prod.default_purchase_price == Decimal("100.0000")
+    assert existing_prod.default_sale_price == Decimal("150.0000")
+    for sku in (f"CLN-{suffix}", f"REV-{suffix}"):
+        p = db_session.scalar(select(Product).where(Product.sku == sku))
+        assert p is not None
+        bal = db_session.scalar(select(InventoryBalance).where(InventoryBalance.product_id == p.id))
+        assert bal is not None and bal.quantity_on_hand == Decimal("0.000")

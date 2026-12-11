@@ -10,10 +10,13 @@ import {
   LogOut,
   Package,
   Settings,
+  Shield,
   ShoppingCart,
   UserCircle2,
+  Users,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import { formatRoleLabel, hasAuthPermission } from "../utils/authHelpers";
 import { formatTodayLabel } from "../utils/formatters";
 
 const SIDEBAR_ITEMS = [
@@ -50,6 +53,13 @@ export default function AppLayout() {
   }
 
   const primaryRole = user?.roles?.[0] || "staff";
+  const primaryRoleLabel = formatRoleLabel(primaryRole);
+  const canViewUsers = hasAuthPermission(user, "users:view");
+
+  function navigateFromMenu(path) {
+    setMenuOpen(false);
+    navigate(path);
+  }
 
   return (
     <div className="erp-shell">
@@ -78,7 +88,7 @@ export default function AppLayout() {
             >
               <UserCircle2 size={20} />
               <span>{user?.full_name || "User"}</span>
-              <span className="topbar-role-pill">{primaryRole}</span>
+              <span className="topbar-role-pill">{primaryRoleLabel}</span>
               <ChevronDown size={15} />
             </button>
 
@@ -88,8 +98,34 @@ export default function AppLayout() {
                   <div style={{ fontWeight: 600, fontSize: "0.86rem" }}>
                     {user?.full_name}
                   </div>
-                  <div className="user-menu-role">{primaryRole}</div>
+                  <div className="user-menu-role">{primaryRoleLabel}</div>
                 </div>
+                <button
+                  type="button"
+                  className="user-menu-link"
+                  onClick={() => navigateFromMenu("/account")}
+                >
+                  <UserCircle2 size={15} />
+                  My Account
+                </button>
+                <button
+                  type="button"
+                  className="user-menu-link"
+                  onClick={() => navigateFromMenu("/security")}
+                >
+                  <Shield size={15} />
+                  Security Settings
+                </button>
+                {canViewUsers && (
+                  <button
+                    type="button"
+                    className="user-menu-link"
+                    onClick={() => navigateFromMenu("/users")}
+                  >
+                    <Users size={15} />
+                    User Management
+                  </button>
+                )}
                 <button
                   type="button"
                   className="user-menu-item"

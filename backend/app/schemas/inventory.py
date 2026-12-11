@@ -443,6 +443,7 @@ class CatalogImportSourceRow(BaseModel):
     handwritten_selling_price: Decimal | None = Field(default=None, ge=Decimal("0"))
     suggested_category: str | None = Field(default=None, max_length=120)
     is_tax_inclusive: bool = True
+    validation_errors: list[str] = Field(default_factory=list)
 
 
 class CatalogImportPreviewRequest(BaseModel):
@@ -486,9 +487,10 @@ class CatalogImportPreviewRowResponse(BaseModel):
     target_purchase_price: Decimal
     target_selling_price: Decimal | None
     opening_stock_qty: Decimal
-    action: Literal["CREATE", "DUPLICATE", "SKIP_EXISTING"]
+    action: Literal["CREATE", "DUPLICATE", "SKIP_EXISTING", "INVALID"]
     review_required: bool
     review_reasons: list[str]
+    invalid_reasons: list[str] = Field(default_factory=list)
     duplicate_of_serial_no: int | None = None
     duplicate_of_sku: str | None = None
     matched_existing_product_id: uuid.UUID | None = None
@@ -508,6 +510,10 @@ class CatalogImportSummaryResponse(BaseModel):
     matched_existing_count: int
     review_required_count: int
     missing_selling_price_count: int
+    invalid_count: int = 0
+    new_clean_count: int = 0
+    new_review_required_count: int = 0
+    duplicate_details: list[str] = Field(default_factory=list)
     opening_stock_policy: str
 
 
@@ -531,6 +537,7 @@ class CatalogImportCommitRowResult(BaseModel):
         "SKIPPED_EXISTING",
         "SKIPPED_REVIEW",
         "SKIPPED_UNSELECTED",
+        "SKIPPED_INVALID",
         "FAILED",
     ]
     review_required: bool
@@ -547,6 +554,7 @@ class CatalogImportCommitResponse(BaseModel):
     skipped_duplicate_count: int
     skipped_existing_count: int
     skipped_review_count: int
+    skipped_invalid_count: int = 0
     failed_count: int
     review_required_created_count: int
     results: list[CatalogImportCommitRowResult]
@@ -563,6 +571,7 @@ class CatalogImportHistoryItemResponse(BaseModel):
     skipped_duplicate_count: int
     skipped_existing_count: int
     skipped_review_count: int
+    skipped_invalid_count: int = 0
     failed_count: int
     review_required_created_count: int
     opening_stock_policy: str

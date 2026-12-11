@@ -68,9 +68,46 @@ class Settings(BaseSettings):
     JWT_AUDIENCE: str = "adinath-agro-erp-users"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    REMEMBER_DEVICE_REFRESH_DAYS: int = 30
     INACTIVITY_TIMEOUT_MINUTES: int = 30
     MAX_FAILED_LOGIN_ATTEMPTS: int = 5
     ACCOUNT_LOCKOUT_MINUTES: int = 15
+    FRONTEND_BASE_URL: str = "http://localhost:5173"
+
+    # OTP, Invitation & Two-Factor Security
+    OTP_EXPIRE_MINUTES: int = 5
+    OTP_RESEND_COOLDOWN_SECONDS: int = 60
+    OTP_MAX_ATTEMPTS: int = 5
+    OTP_RATE_LIMIT_WINDOW_MINUTES: int = 15
+    OTP_RATE_LIMIT_MAX_REQUESTS: int = 5
+    INVITATION_EXPIRE_HOURS: int = 48
+    OTP_HMAC_SECRET: str | None = None
+    TOTP_ENCRYPTION_KEY: str | None = None
+    PROVIDER_TIMEOUT_SECONDS: int = 10
+    PROVIDER_MAX_RETRIES: int = 2
+
+    # Email Delivery Adapter (never fallback to fake delivery in staging/production)
+    EMAIL_PROVIDER: Literal["none", "smtp", "resend", "sendgrid", "webhook"] = "none"
+    EMAIL_FROM_ADDRESS: str = "no-reply@adinathagro.local"
+    EMAIL_FROM_NAME: str = "Adinath Agro Service ERP"
+    SMTP_HOST: str | None = None
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str | None = None
+    SMTP_PASSWORD: str | None = None
+    SMTP_USE_TLS: bool = True
+    SMTP_USE_SSL: bool = False
+    EMAIL_API_KEY: str | None = None
+    EMAIL_API_URL: str | None = None
+
+    # SMS Delivery Adapter (Indian OTP / DLT SMS gateways)
+    SMS_PROVIDER: Literal["none", "msg91", "fast2sms", "twilio", "webhook"] = "none"
+    SMS_SENDER_ID: str | None = None
+    SMS_API_KEY: str | None = None
+    SMS_API_URL: str | None = None
+    SMS_TEMPLATE_ID: str | None = None
+    SMS_ENTITY_ID: str | None = None
+    SMS_ACCOUNT_SID: str | None = None
+    SMS_FROM_NUMBER: str | None = None
 
     # PostgreSQL configuration (Local Docker default; Staging/Production use Supabase)
     POSTGRES_HOST: str = "localhost"
@@ -90,6 +127,21 @@ class Settings(BaseSettings):
     DB_MAX_OVERFLOW: int = 10
     DB_POOL_RECYCLE: int = 300
     DB_PREPARED_STATEMENTS: bool = True
+
+    # Database Backup & Recovery configuration
+    BACKUP_DIR: str = str(BACKEND_DIR.parent / "backups")
+    BACKUP_ENCRYPTION_KEY: str | None = None
+    BACKUP_REQUIRE_ENCRYPTION: bool = False
+    BACKUP_DOCKER_CONTAINER: str = "adinath_agro_postgres"
+    BACKUP_SCHEDULE_ENABLED: bool = False
+    BACKUP_SCHEDULE_CRON_HOUR: int = 2
+    BACKUP_SCHEDULE_CRON_MINUTE: int = 0
+    BACKUP_RETENTION_DAILY: int = 7
+    BACKUP_RETENTION_WEEKLY: int = 4
+    BACKUP_RETENTION_MONTHLY: int = 6
+    BACKUP_RETENTION_PRE_MIGRATION: int = 10
+    SUPABASE_PLAN: str = "free"
+    SUPABASE_PITR_ENABLED: bool = False
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod

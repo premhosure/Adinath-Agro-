@@ -52,6 +52,7 @@ from app.schemas.purchasing import (
     SupplierUpdate,
 )
 from app.services.accounting import post_grn_journal
+from app.services.governance import validate_open_posting_date
 from app.services.idempotency import mark_idempotency_completed, reserve_idempotency_key
 
 _ZERO_Q2 = Decimal("0.00")
@@ -1039,6 +1040,7 @@ def post_goods_receipt(
 
     po_items_by_id = {item.id: item for item in po.items}
     receipt_date = payload.receipt_date or date.today()
+    validate_open_posting_date(db, receipt_date)
     now = datetime.now(timezone.utc)
 
     # First pass: validate lines, UOMs, batch/expiry rules, and remaining quantities.

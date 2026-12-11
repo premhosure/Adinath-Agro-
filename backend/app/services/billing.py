@@ -71,6 +71,7 @@ from app.services.accounting import (
     reverse_journal_internal,
 )
 from app.services.auth import get_user_permissions, get_user_roles
+from app.services.governance import validate_open_posting_date
 from app.services.idempotency import mark_idempotency_completed, reserve_idempotency_key
 
 _ZERO_Q2 = Decimal("0.00")
@@ -940,6 +941,8 @@ def _apply_invoice_posting(
             detail="Permission 'billing:post' is required to post an invoice.",
         )
 
+    validate_open_posting_date(db, invoice.invoice_date)
+
     existing_outstanding = BillingRepository.get_customer_outstanding(db, customer.id)
     projected = _q2(existing_outstanding + _q2(invoice.grand_total))
     credit_limit = _q2(customer.credit_limit)
@@ -1527,6 +1530,7 @@ def reverse_invoice(
         )
 
     reversal_date = payload.reversal_date or datetime.now(timezone.utc).date()
+    validate_open_posting_date(db, reversal_date)
     rev_number = f"{inv.invoice_number}-REV"
     now = datetime.now(timezone.utc)
     rev_inv = SalesInvoice(
@@ -1821,6 +1825,7 @@ def create_delivery(
         )
 
     delivery_date = payload.delivery_date or datetime.now(timezone.utc).date()
+    validate_open_posting_date(db, delivery_date)
     inv_items_map = {item.id: item for item in inv.items}
     claims: dict[uuid.UUID, Decimal] = {}
     resolved_requests: list[dict[str, object]] = []
@@ -2249,6 +2254,7 @@ def _create_receipt_internal(
     )
     is_confirmed = settlement_status == "CONFIRMED"
     receipt_date = payload.receipt_date or datetime.now(timezone.utc).date()
+    validate_open_posting_date(db, receipt_date)
 
     seen_invoices: set[uuid.UUID] = set()
     total_amt = _q2(payload.total_amount)
@@ -2576,6 +2582,7 @@ def confirm_receipt_settlement(
         receipt.reference_number = payload.reference_number.strip()
     if payload and payload.settlement_date is not None:
         receipt.receipt_date = payload.settlement_date
+    validate_open_posting_date(db, receipt.receipt_date)
 
     for alloc in receipt.allocations:
         inv = BillingRepository.get_invoice_for_update(db, alloc.invoice_id)
@@ -2678,6 +2685,7 @@ def allocate_customer_advance(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Allocation date cannot be before receipt date.",
         )
+    validate_open_posting_date(db, alloc_date)
 
     for req in payload.allocations:
         inv = BillingRepository.get_invoice_for_update(db, req.invoice_id)

@@ -1,14 +1,27 @@
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { AlertCircle, CheckCircle2, Eye, Plus, RotateCcw, Save, X } from "lucide-react";
 import { apiRequest } from "../api/client";
 import ConfirmDialog from "../components/ConfirmDialog";
 import DataTable from "../components/DataTable";
+import BackupRecoveryPanel from "../components/settings/BackupRecoveryPanel";
+import FiscalPeriodsPanel from "../components/settings/FiscalPeriodsPanel";
+import UserManagementPanel from "../components/users/UserManagementPanel";
+import { useAuth } from "../context/AuthContext";
+import { hasAuthPermission } from "../utils/authHelpers";
 import { formatPrice } from "../utils/formatters";
 
 export default function SettingsPage() {
   const navigate = useNavigate();
-  const [tab, setTab] = useState("accounts");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { user } = useAuth();
+  const canViewUsers = hasAuthPermission(user, "users:view");
+  const canViewBackup = hasAuthPermission(user, "backup:view");
+  const canManageBackup = hasAuthPermission(user, "backup:manage");
+  const canViewFiscal = hasAuthPermission(user, "fiscal:view");
+  const initialTab = searchParams.get("tab");
+  const validTabs = new Set(["accounts", "shop", "journals", "bank", "petty", "users", "fiscal", "backup"]);
+  const [tab, setTab] = useState(validTabs.has(initialTab) ? initialTab : "accounts");
   const [error, setError] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
 
@@ -415,10 +428,49 @@ export default function SettingsPage() {
         <button
           type="button"
           className={`tab-btn${tab === "petty" ? " active" : ""}`}
-          onClick={() => setTab("petty")}
+          onClick={() => {
+            setTab("petty");
+            setSearchParams({ tab: "petty" }, { replace: true });
+          }}
         >
           Petty Cash ({funds.length})
         </button>
+        {canViewUsers && (
+          <button
+            type="button"
+            className={`tab-btn${tab === "users" ? " active" : ""}`}
+            onClick={() => {
+              setTab("users");
+              setSearchParams({ tab: "users" }, { replace: true });
+            }}
+          >
+            Users &amp; Roles
+          </button>
+        )}
+        {canViewFiscal && (
+          <button
+            type="button"
+            className={`tab-btn${tab === "fiscal" ? " active" : ""}`}
+            onClick={() => {
+              setTab("fiscal");
+              setSearchParams({ tab: "fiscal" }, { replace: true });
+            }}
+          >
+            Financial Years &amp; Periods
+          </button>
+        )}
+        {canViewBackup && (
+          <button
+            type="button"
+            className={`tab-btn${tab === "backup" ? " active" : ""}`}
+            onClick={() => {
+              setTab("backup");
+              setSearchParams({ tab: "backup" }, { replace: true });
+            }}
+          >
+            Backup &amp; Recovery
+          </button>
+        )}
       </div>
 
       {error && (
@@ -433,6 +485,12 @@ export default function SettingsPage() {
           <span>{successMsg}</span>
         </div>
       )}
+
+      {tab === "users" && canViewUsers && <UserManagementPanel />}
+
+      {tab === "fiscal" && canViewFiscal && <FiscalPeriodsPanel />}
+
+      {tab === "backup" && canViewBackup && <BackupRecoveryPanel canManage={canManageBackup} />}
 
       {tab === "shop" && (
         <div className="card">

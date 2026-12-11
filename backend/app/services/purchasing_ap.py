@@ -594,6 +594,26 @@ def create_supplier_bill(
         apply_round_off=payload.apply_round_off,
     )
 
+    vendor_inv = (
+        payload.supplier_invoice_number.strip()
+        if payload.supplier_invoice_number and payload.supplier_invoice_number.strip()
+        else None
+    )
+    if vendor_inv is not None:
+        dup_inv = db.scalar(
+            select(SupplierBill).where(
+                SupplierBill.supplier_id == supplier.id,
+                SupplierBill.status != "REVERSED",
+                SupplierBill.supplier_invoice_number.is_not(None),
+                func.upper(func.btrim(SupplierBill.supplier_invoice_number)) == vendor_inv.upper(),
+            )
+        )
+        if dup_inv is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Supplier invoice number '{vendor_inv}' already exists on bill {dup_inv.bill_number}.",
+            )
+
     bill_no = next_governed_document_number(
         db,
         document_type="SUPPLIER_BILL",
@@ -602,8 +622,8 @@ def create_supplier_bill(
         table_model=SupplierBill,
         column_attr=SupplierBill.bill_number,
         padding=4,
+        enforce_open_period=bool(payload.post_immediately),
     )
-    vendor_inv = payload.supplier_invoice_number.strip() if payload.supplier_invoice_number and payload.supplier_invoice_number.strip() else None
 
     bill = SupplierBill(
         bill_number=bill_no,
@@ -683,9 +703,7 @@ def create_supplier_bill(
     if idem_rec is not None:
         mark_idempotency_completed(
             idem_rec,
-            resource_type="supplier_bills",
-            resource_id=bill.id,
-            response_ref={"bill_id": str(bill.id)},
+            {"bill_id": str(bill.id), "bill_number": bill.bill_number},
         )
     db.commit()
     db.refresh(bill)
@@ -1126,9 +1144,7 @@ def create_supplier_payment(
     if idem_rec is not None:
         mark_idempotency_completed(
             idem_rec,
-            resource_type="supplier_payments",
-            resource_id=payment.id,
-            response_ref={"payment_id": str(payment.id)},
+            {"payment_id": str(payment.id), "payment_number": payment.payment_number},
         )
     db.commit()
     db.refresh(payment)
@@ -1249,9 +1265,7 @@ def allocate_supplier_payment(
     if idem_rec is not None:
         mark_idempotency_completed(
             idem_rec,
-            resource_type="supplier_payments",
-            resource_id=payment.id,
-            response_ref={"payment_id": str(payment.id)},
+            {"payment_id": str(payment.id), "payment_number": payment.payment_number},
         )
     db.commit()
     db.refresh(payment)
@@ -1567,6 +1581,7 @@ def create_purchase_return(
         table_model=PurchaseReturn,
         column_attr=PurchaseReturn.return_number,
         padding=4,
+        enforce_open_period=bool(payload.post_immediately),
     )
     ret = PurchaseReturn(
         return_number=ret_no,
@@ -1764,9 +1779,7 @@ def create_purchase_return(
     if idem_rec is not None:
         mark_idempotency_completed(
             idem_rec,
-            resource_type="purchase_returns",
-            resource_id=ret.id,
-            response_ref={"return_id": str(ret.id)},
+            {"return_id": str(ret.id), "return_number": ret.return_number},
         )
     db.commit()
     db.refresh(ret)

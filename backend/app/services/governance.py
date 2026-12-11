@@ -10,24 +10,29 @@ from app.models.governance import AccountingPeriod, DocumentSequence, FiscalYear
 from app.repositories import generate_next_code
 
 
+def resolve_fiscal_year_for_date(db: Session, entry_date: date) -> FiscalYear | None:
+    """Return the configured fiscal year covering a transaction date, if any."""
+    return db.scalar(
+        select(FiscalYear).where(
+            FiscalYear.start_date <= entry_date,
+            FiscalYear.end_date >= entry_date,
+        )
+    )
+
+
 def validate_open_posting_date(db: Session, entry_date: date) -> FiscalYear | None:
     """Enforce open fiscal-year and accounting-period rules when governance periods exist."""
     any_fy = db.scalar(select(FiscalYear.id).limit(1))
     if any_fy is None:
         return None
 
-    fy = db.scalar(
-        select(FiscalYear).where(
-            FiscalYear.start_date <= entry_date,
-            FiscalYear.end_date >= entry_date,
-        )
-    )
+    fy = resolve_fiscal_year_for_date(db, entry_date)
     if fy is None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"No configured fiscal year covers transaction date {entry_date.isoformat()}.",
         )
-    if fy.status != "OPEN":
+    if fy.status not in {"OPEN", "ACTIVE"}:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Fiscal year '{fy.name}' is {fy.status}; posting on {entry_date.isoformat()} is blocked.",
@@ -67,11 +72,16 @@ def next_governed_document_number(
     table_model: type,
     column_attr,
     padding: int = 4,
+    enforce_open_period: bool = True,
 ) -> str:
     """Allocate a transaction-safe sequential number using DocumentSequence when configured."""
     doc_type = document_type.strip().upper()
     prefix_clean = default_prefix.strip().upper()
-    fy = validate_open_posting_date(db, entry_date)
+    fy = (
+        validate_open_posting_date(db, entry_date)
+        if enforce_open_period
+        else resolve_fiscal_year_for_date(db, entry_date)
+    )
 
     if fy is not None:
         db.execute(
