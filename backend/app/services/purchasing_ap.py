@@ -64,6 +64,7 @@ from app.services.accounting import (
 )
 from app.services.governance import next_governed_document_number, validate_open_posting_date
 from app.services.idempotency import mark_idempotency_completed, reserve_idempotency_key
+from app.services.settings_validation import validate_transaction_posting_config
 
 _ZERO_Q2 = Decimal("0.00")
 _ZERO_Q3 = Decimal("0.000")
@@ -447,6 +448,13 @@ def _build_bill_lines(
 
 def _apply_bill_posting(db: Session, *, bill: SupplierBill, current_user: User) -> None:
     validate_open_posting_date(db, bill.bill_date)
+    validate_transaction_posting_config(
+        db,
+        operation="supplier bill posting",
+        required_account_codes=("2150", "2100", "5100", "1310", "1320", "1330")
+        if bill.is_itc_eligible and _q2(bill.tax_total) > _ZERO_Q2
+        else ("2150", "2100", "5100"),
+    )
     now = datetime.now(timezone.utc)
     bill.status = "POSTED"
     bill.payment_status = "UNPAID" if bill.grand_total > _ZERO_Q2 else "PAID"
@@ -1015,6 +1023,13 @@ def create_supplier_payment(
 
     pay_date = payload.payment_date or date.today()
     validate_open_posting_date(db, pay_date)
+    validate_transaction_posting_config(
+        db,
+        operation="supplier payment",
+        payment_mode=mode,
+        bank_account_id=payload.bank_account_id,
+        required_account_codes=("2100", "1150"),
+    )
 
     total_amt = _q2(payload.total_amount)
     alloc_sum = _q2(sum((_q2(a.amount) for a in payload.allocations), _ZERO_Q2))

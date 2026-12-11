@@ -35,6 +35,7 @@ from app.schemas.billing import (
     ShopSettingsUpdate,
     SplitPaymentCreate,
 )
+from app.schemas.settings_validation import SettingsValidationResponse
 from app.services.billing import (
     allocate_customer_advance,
     confirm_receipt_settlement,
@@ -60,6 +61,7 @@ from app.services.billing import (
     update_draft_invoice,
     update_shop_settings,
 )
+from app.services.settings_validation import validate_settings_configuration
 
 router = APIRouter(prefix="/billing", tags=["billing"])
 
@@ -84,6 +86,15 @@ def update_shop_settings_endpoint(
     db: Annotated[Session, Depends(get_db)],
 ) -> ShopSettingsResponse:
     return update_shop_settings(db, payload=payload, current_user=current_user)
+
+
+@router.get("/shop-settings/validation", response_model=SettingsValidationResponse)
+def validate_shop_settings_endpoint(
+    _user: Annotated[User, Depends(require_permission("settings", "manage"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> SettingsValidationResponse:
+    """Validate all Shop, Invoice, GST, Fiscal Year, Payment Mode, and GL settings."""
+    return validate_settings_configuration(db)
 
 
 # ---------------------------------------------------------------------------

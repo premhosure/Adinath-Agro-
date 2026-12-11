@@ -177,13 +177,9 @@ def post_grn_journal(
     if amount <= _ZERO:
         return None
 
-    inv_acc = AccountingRepository.get_account_by_code(db, "1200")
-    grni_acc = AccountingRepository.get_account_by_code(db, "2150")
-    if inv_acc is None or grni_acc is None:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Required system accounts 1200 (Inventory) and 2150 (GRNI) are missing.",
-        )
+    accs = _require_accounts_by_code(db, ["1200", "2150"])
+    inv_acc = accs["1200"]
+    grni_acc = accs["2150"]
 
     return create_journal_internal(
         db,
@@ -363,15 +359,11 @@ def post_customer_receipt_journal(
     if total <= _ZERO:
         return None
 
-    cash_acc = AccountingRepository.get_account_by_code(db, "1010")
-    bank_acc = AccountingRepository.get_account_by_code(db, "1020")
-    ar_acc = AccountingRepository.get_account_by_code(db, "1100")
-    adv_acc = AccountingRepository.get_account_by_code(db, "2200")
-    if cash_acc is None or bank_acc is None or ar_acc is None or adv_acc is None:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Required system accounts (1010/1020, 1100 AR, 2200 Customer Advances) are missing.",
-        )
+    accs = _require_accounts_by_code(db, ["1010", "1020", "1100", "2200"])
+    cash_acc = accs["1010"]
+    bank_acc = accs["1020"]
+    ar_acc = accs["1100"]
+    adv_acc = accs["2200"]
     debit_acc_id = cash_acc.id if payment_mode == "CASH" else (bank_gl_account_id or bank_acc.id)
 
     lines: list[JournalLineInput] = [
@@ -815,8 +807,14 @@ def _require_accounts_by_code(db: Session, codes: list[str]) -> dict[str, Accoun
         missing = [code for code in codes if code not in found]
     if missing:
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Required chart-of-accounts codes missing: {', '.join(missing)}.",
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Required chart-of-accounts codes missing: {', '.join(missing)}. Configure in Settings -> Chart of Accounts.",
+        )
+    inactive = [f"{code} ({found[code].name})" for code in codes if not found[code].is_active]
+    if inactive:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Mandatory accounting account(s) inactive: {', '.join(inactive)}. Reactivate in Settings -> Chart of Accounts.",
         )
     return found
 

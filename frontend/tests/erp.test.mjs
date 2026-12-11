@@ -14,8 +14,11 @@ import {
 } from "../src/utils/formatters.js";
 import { buildVisiblePages } from "../src/utils/pagination.js";
 import {
+  canAccessSystemHealth,
   describeUserAgent,
   formatRoleLabel,
+  getSettingsValidationBadge,
+  getSystemHealthStatusBadge,
   hasAuthPermission,
   normalizeIndianPhoneInput,
   validatePasswordStrength,
@@ -411,4 +414,22 @@ test("auditHelpers enforce owner/admin RBAC, status badges, snapshots, and query
   );
   assert.equal(formatAuditSnapshot(null), "No snapshot recorded");
   assert.match(formatAuditSnapshot({ entry_number: "JE-0001" }), /JE-0001/);
+});
+
+test("authHelpers systemHealth RBAC and status badge mapping behave accurately", () => {
+  assert.equal(canAccessSystemHealth({ roles: ["owner"], permissions: [] }), true);
+  assert.equal(canAccessSystemHealth({ roles: ["admin"], permissions: ["settings:manage"] }), true);
+  assert.equal(canAccessSystemHealth({ roles: ["admin"], permissions: ["users:view"] }), false);
+  assert.equal(canAccessSystemHealth({ roles: ["manager"], permissions: ["settings:manage"] }), false);
+  assert.equal(canAccessSystemHealth(null), false);
+
+  assert.equal(getSystemHealthStatusBadge("Operational"), "badge-success");
+  assert.equal(getSystemHealthStatusBadge("Warning"), "badge-warn");
+  assert.equal(getSystemHealthStatusBadge("Unavailable"), "badge-danger");
+  assert.equal(getSystemHealthStatusBadge("Not Configured"), "badge-neutral");
+
+  assert.equal(getSettingsValidationBadge("Valid"), "badge-success");
+  assert.equal(getSettingsValidationBadge("Missing"), "badge-warn");
+  assert.equal(getSettingsValidationBadge("Requires verification"), "badge-warn");
+  assert.equal(getSettingsValidationBadge("Invalid"), "badge-danger");
 });

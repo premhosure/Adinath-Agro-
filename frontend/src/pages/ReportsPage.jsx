@@ -4,6 +4,7 @@ import { AlertCircle, RefreshCw } from "lucide-react";
 import { apiRequest } from "../api/client";
 import DataTable from "../components/DataTable";
 import BalanceSheetPanel from "../components/reports/BalanceSheetPanel";
+import GstCompliancePanel from "../components/reports/GstCompliancePanel";
 import CustomerLedgerPanel from "../components/ledgers/CustomerLedgerPanel";
 import SupplierLedgerPanel from "../components/ledgers/SupplierLedgerPanel";
 import CashBankWorkspace from "../components/cash_bank/CashBankWorkspace";
@@ -15,6 +16,7 @@ export default function ReportsPage() {
   const validTabs = new Set([
     "trial_balance",
     "balance_sheet",
+    "gst",
     "inventory_val",
     "grn_register",
     "customer_ledger",
@@ -98,6 +100,13 @@ export default function ReportsPage() {
         </button>
         <button
           type="button"
+          className={`tab-btn${tab === "gst" ? " active" : ""}`}
+          onClick={() => handleSelectTab("gst")}
+        >
+          GST &amp; Returns
+        </button>
+        <button
+          type="button"
           className={`tab-btn${tab === "customer_ledger" ? " active" : ""}`}
           onClick={() => handleSelectTab("customer_ledger")}
         >
@@ -147,6 +156,8 @@ export default function ReportsPage() {
       {tab === "cash_bank" && <CashBankWorkspace />}
 
       {tab === "balance_sheet" && <BalanceSheetPanel />}
+
+      {tab === "gst" && <GstCompliancePanel />}
 
       {tab === "trial_balance" && (
         <div className="card">

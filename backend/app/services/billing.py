@@ -73,6 +73,11 @@ from app.services.accounting import (
 from app.services.auth import get_user_permissions, get_user_roles
 from app.services.governance import validate_open_posting_date
 from app.services.idempotency import mark_idempotency_completed, reserve_idempotency_key
+from app.services.settings_validation import (
+    inspect_invoice_sequence_status,
+    validate_shop_gst_pair,
+    validate_transaction_posting_config,
+)
 
 _ZERO_Q2 = Decimal("0.00")
 _ZERO_Q3 = Decimal("0.000")
@@ -264,12 +269,66 @@ def update_shop_settings(
         "next_invoice_number": row.next_invoice_number,
         "enable_round_off": row.enable_round_off,
     }
+    normalized_changes: dict[str, object] = {}
     for key, val in changes.items():
         if isinstance(val, str):
             val = val.strip() if val.strip() else None
         if key == "invoice_prefix" and isinstance(val, str):
             val = val.upper()
+        if key == "gstin" and isinstance(val, str):
+            val = val.upper()
+        if key == "currency_code":
+            if val is None or str(val).upper() != "INR":
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Store currency must be INR.",
+                )
+            val = "INR"
+        if key in {
+            "shop_name",
+            "financial_year_label",
+            "invoice_prefix",
+            "next_invoice_number",
+            "print_size",
+            "print_format",
+            "enable_round_off",
+        } and val is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Field '{key}' cannot be cleared or null.",
+            )
+        normalized_changes[key] = val
+
+    cand_gstin = normalized_changes["gstin"] if "gstin" in normalized_changes else row.gstin
+    cand_state = normalized_changes["state_code"] if "state_code" in normalized_changes else row.state_code
+    if "gstin" in normalized_changes or "state_code" in normalized_changes:
+        try:
+            norm_gstin, norm_state = validate_shop_gst_pair(cand_gstin, cand_state)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(exc),
+            ) from exc
+    else:
+        norm_gstin, norm_state = cand_gstin, cand_state
+
+    if "invoice_prefix" in normalized_changes or "next_invoice_number" in normalized_changes:
+        eff_prefix = str(normalized_changes.get("invoice_prefix", row.invoice_prefix) or "INV").strip().upper()
+        eff_next = int(normalized_changes.get("next_invoice_number", row.next_invoice_number) or 1)
+        max_seq, max_code, exact_dup = inspect_invoice_sequence_status(db, eff_prefix, eff_next)
+        if exact_dup is not None or eff_next <= max_seq:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    f"Next invoice number {eff_next} for prefix '{eff_prefix}' conflicts with existing invoice "
+                    f"{exact_dup or max_code}. Set next number to at least {max_seq + 1} to prevent duplicates."
+                ),
+            )
+
+    for key, val in normalized_changes.items():
         setattr(row, key, val)
+    row.gstin = norm_gstin
+    row.state_code = norm_state
 
     db.add(
         AuditLog(
@@ -942,6 +1001,14 @@ def _apply_invoice_posting(
         )
 
     validate_open_posting_date(db, invoice.invoice_date)
+    validate_transaction_posting_config(
+        db,
+        operation="sales invoice posting",
+        required_account_codes=("1100", "4100", "2310", "2320", "2330")
+        if _q2(invoice.tax_total) > _ZERO_Q2
+        else ("1100", "4100"),
+        require_invoice_sequence=True,
+    )
 
     existing_outstanding = BillingRepository.get_customer_outstanding(db, customer.id)
     projected = _q2(existing_outstanding + _q2(invoice.grand_total))
@@ -2255,6 +2322,13 @@ def _create_receipt_internal(
     is_confirmed = settlement_status == "CONFIRMED"
     receipt_date = payload.receipt_date or datetime.now(timezone.utc).date()
     validate_open_posting_date(db, receipt_date)
+    validate_transaction_posting_config(
+        db,
+        operation="customer receipt",
+        payment_mode=payload.payment_mode,
+        bank_account_id=payload.bank_account_id,
+        required_account_codes=("1100", "2200"),
+    )
 
     seen_invoices: set[uuid.UUID] = set()
     total_amt = _q2(payload.total_amount)

@@ -1,0 +1,54 @@
+# Nginx HTTPS Reverse Proxy Template for Adinath Agro Service ERP (Staging / Production)
+# Replace erp.adinathagro.example.com and TLS certificate paths with your provisioned hostnames.
+
+server {
+    listen 80;
+    server_name erp.adinathagro.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name erp.adinathagro.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/erp.adinathagro.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/erp.adinathagro.example.com/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_ciphers         HIGH:!aNULL:!MD5;
+
+    client_max_body_size 10M;
+
+    root /var/www/adinath-agro-erp/dist;
+    index index.html;
+
+    # Security headers (FastAPI also sets defense-in-depth headers on API responses)
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:8000/api/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 120s;
+    }
+
+    # Never cache SPA HTML entrypoint; aggressively cache Vite content-hashed assets
+    location = /index.html {
+        add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+    }
+
+    location /assets/ {
+        expires 30d;
+        add_header Cache-Control "public, immutable";
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

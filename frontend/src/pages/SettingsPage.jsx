@@ -6,11 +6,13 @@ import ConfirmDialog from "../components/ConfirmDialog";
 import DataTable from "../components/DataTable";
 import BackupRecoveryPanel from "../components/settings/BackupRecoveryPanel";
 import AuditLogsPanel from "../components/settings/AuditLogsPanel";
+import ConfigurationChecklistPanel from "../components/settings/ConfigurationChecklistPanel";
 import FiscalPeriodsPanel from "../components/settings/FiscalPeriodsPanel";
+import SystemHealthPanel from "../components/settings/SystemHealthPanel";
 import UserManagementPanel from "../components/users/UserManagementPanel";
 import { useAuth } from "../context/AuthContext";
 import { canAccessAuditLogs } from "../utils/auditHelpers";
-import { hasAuthPermission } from "../utils/authHelpers";
+import { canAccessSystemHealth, hasAuthPermission } from "../utils/authHelpers";
 import { formatPrice } from "../utils/formatters";
 
 export default function SettingsPage() {
@@ -22,8 +24,11 @@ export default function SettingsPage() {
   const canManageBackup = hasAuthPermission(user, "backup:manage");
   const canViewFiscal = hasAuthPermission(user, "fiscal:view");
   const canViewAudit = canAccessAuditLogs(user);
+  const canViewSystemHealth = canAccessSystemHealth(user);
+  const canManageSettings = hasAuthPermission(user, "settings:manage");
   const initialTab = searchParams.get("tab");
-  const validTabs = new Set(["accounts", "shop", "journals", "bank", "petty", "users", "fiscal", "backup", "audit"]);
+  const [settingsRefreshKey, setSettingsRefreshKey] = useState(0);
+  const validTabs = new Set(["accounts", "shop", "journals", "bank", "petty", "users", "fiscal", "backup", "audit", "health"]);
   const [tab, setTab] = useState(validTabs.has(initialTab) ? initialTab : "accounts");
   const [error, setError] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
@@ -359,6 +364,7 @@ export default function SettingsPage() {
         },
       });
       setShopSettings(updated);
+      setSettingsRefreshKey((k) => k + 1);
       setSuccessMsg("Shop profile & invoice preferences saved.");
     } catch (err) {
       setError(err.message || "Unable to save shop settings.");
@@ -486,6 +492,18 @@ export default function SettingsPage() {
             Audit Logs
           </button>
         )}
+        {canViewSystemHealth && (
+          <button
+            type="button"
+            className={`tab-btn${tab === "health" ? " active" : ""}`}
+            onClick={() => {
+              setTab("health");
+              setSearchParams({ tab: "health" }, { replace: true });
+            }}
+          >
+            System Health
+          </button>
+        )}
       </div>
 
       {error && (
@@ -509,7 +527,10 @@ export default function SettingsPage() {
 
       {tab === "audit" && canViewAudit && <AuditLogsPanel />}
 
+      {tab === "health" && canViewSystemHealth && <SystemHealthPanel />}
+
       {tab === "shop" && (
+        <>
         <div className="card">
           <div className="card-header">
             <h2 className="card-title">Invoice Settings &amp; Store Identity</h2>
@@ -663,6 +684,19 @@ export default function SettingsPage() {
                   >
                     <option value="A4">A4</option>
                     <option value="A5">A5</option>
+                    <option value="THERMAL">Thermal</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label>Default Print Format</label>
+                  <select
+                    className="select"
+                    value={shopForm.print_format}
+                    onChange={(e) => setShopForm((f) => ({ ...f, print_format: e.target.value }))}
+                  >
+                    <option value="Standard A4">Standard A4</option>
+                    <option value="Compact A5">Compact A5</option>
+                    <option value="Thermal 80mm">Thermal 80mm</option>
                   </select>
                 </div>
                 <div className="field">
@@ -719,6 +753,8 @@ export default function SettingsPage() {
             </div>
           </form>
         </div>
+        {canManageSettings && <ConfigurationChecklistPanel refreshKey={settingsRefreshKey} />}
+        </>
       )}
 
       {tab === "accounts" && (

@@ -10,6 +10,9 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 _GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$")
 _STATE_RE = re.compile(r"^[0-9]{2}$")
+_VALID_INDIAN_GST_STATE_CODES = frozenset([f"{idx:02d}" for idx in range(1, 39)] + ["97", "99"])
+_INVOICE_PREFIX_RE = re.compile(r"^[A-Z0-9][A-Z0-9/-]{0,15}$")
+_ALLOWED_PRINT_SIZES = frozenset({"A4", "A5", "THERMAL"})
 
 
 def _clean_opt(val: str | None) -> str | None:
@@ -77,6 +80,7 @@ class ShopSettingsUpdate(BaseModel):
     gstin: str | None = Field(default=None, max_length=15)
     state_code: str | None = Field(default=None, max_length=2)
     address: str | None = Field(default=None, max_length=1000)
+    currency_code: str | None = Field(default=None, max_length=8)
     financial_year_label: str | None = Field(default=None, max_length=64)
     invoice_prefix: str | None = Field(default=None, min_length=1, max_length=16)
     next_invoice_number: int | None = Field(default=None, ge=1)
@@ -90,8 +94,43 @@ class ShopSettingsUpdate(BaseModel):
     def validate_gst(self) -> "ShopSettingsUpdate":
         if self.shop_name is not None and not self.shop_name.strip():
             raise ValueError("Shop name cannot be blank.")
-        if self.gstin is not None or self.state_code is not None:
-            self.gstin, self.state_code = _validate_gstin_state(self.gstin, self.state_code)
+        if self.currency_code is not None:
+            curr = self.currency_code.strip().upper()
+            if curr != "INR":
+                raise ValueError("Store currency must be INR.")
+            self.currency_code = curr
+        if self.phone is not None:
+            p = self.phone.strip()
+            if p:
+                digits = re.sub(r"\D+", "", p)
+                if not (7 <= len(digits) <= 15):
+                    raise ValueError("Phone number must contain 7 to 15 digits.")
+                self.phone = p
+            else:
+                self.phone = None
+        if self.invoice_prefix is not None:
+            pref = self.invoice_prefix.strip().upper()
+            if not _INVOICE_PREFIX_RE.match(pref):
+                raise ValueError("Invoice prefix must start with alphanumeric and use only A-Z, 0-9, '/', or '-'.")
+            self.invoice_prefix = pref
+        if self.print_size is not None:
+            psize = self.print_size.strip().upper()
+            if psize not in _ALLOWED_PRINT_SIZES:
+                raise ValueError("Print size must be A4, A5, or THERMAL.")
+            self.print_size = psize
+        if "gstin" in self.model_fields_set or "state_code" in self.model_fields_set:
+            g, s = _validate_gstin_state(
+                self.gstin if "gstin" in self.model_fields_set else None,
+                self.state_code if "state_code" in self.model_fields_set else None,
+            )
+            if s is not None and s not in _VALID_INDIAN_GST_STATE_CODES:
+                raise ValueError(
+                    f"State code '{s}' is not a valid Indian GST state code (01-38, 97, 99)."
+                )
+            if "gstin" in self.model_fields_set:
+                self.gstin = g
+            if "state_code" in self.model_fields_set:
+                self.state_code = s
         return self
 
 

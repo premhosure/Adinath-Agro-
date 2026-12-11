@@ -18,6 +18,7 @@ from app.schemas.ledger import (
     SupplierStatementResponse,
 )
 from app.schemas.balance_sheet import BalanceSheetResponse
+from app.schemas.gst import GstComplianceOverviewResponse
 from app.schemas.cash_bank import (
     BankBookResponse,
     BankReconciliationStatementResponse,
@@ -1389,5 +1390,183 @@ def build_balance_sheet_pdf(bs: BalanceSheetResponse, shop: ShopSettings) -> byt
         pdf.section("Accounting Discrepancy Warnings")
         for warn in bs.discrepancies:
             pdf.row([(40, warn[:95])])
+
+    return pdf.build()
+
+
+def build_gst_excel(overview: GstComplianceOverviewResponse, shop: ShopSettings) -> bytes:
+    """Export GST Summary, GSTR-1, GSTR-2B Reconciliation, GSTR-3B, and Ledger Variance to XLSX."""
+    m = overview.meta
+    g1 = overview.gstr1
+    g2b = overview.gstr2b
+    g3b = overview.gstr3b
+    rec = overview.reconciliation
+
+    summary_rows: list[list[object]] = [
+        [shop.shop_name, "GST Compliance & Return Preparation Summary", "GSTIN", shop.gstin or "Not Configured"],
+        ["Tax Period", m.tax_period, "Date Range", f"{m.from_date.isoformat()} to {m.to_date.isoformat()}", "Financial Year", m.fiscal_year_label],
+        ["Notice", m.preparation_notice],
+        [],
+        ["GSTR-3B Net Liability Preparation", "Output Tax", "Eligible ITC (Books)", "ITC Reversed", "Net Eligible ITC", "Ineligible ITC", "Validated 2B ITC", "Net GST Payable", "Excess ITC Credit"],
+    ]
+    for r in g3b.tax_head_table:
+        summary_rows.append([
+            r.tax_head,
+            r.output_tax_liability,
+            r.eligible_itc_books,
+            r.itc_reversed,
+            r.net_eligible_itc,
+            r.ineligible_itc_books,
+            r.validated_2b_eligible_itc,
+            r.net_gst_payable,
+            r.excess_itc_credit,
+        ])
+    summary_rows.extend([[], ["GL Account Reconciliation", "Account Name", "Register Net", "GL Net", "Variance", "Status", "Notes"]])
+    for g in g3b.gl_reconciliation:
+        summary_rows.append([g.account_code, g.account_name, g.register_net_amount, g.gl_net_amount, g.variance, g.status, g.note])
+
+    gstr1_rows: list[list[object]] = [
+        ["GSTR-1 Outward Supplies & Notes", f"{m.from_date.isoformat()} to {m.to_date.isoformat()}"],
+        ["Table", "Count", "Taxable Value", "CGST", "SGST", "IGST", "Total Tax", "Total Value"],
+        ["B2B Supplies", g1.b2b_summary.document_count, g1.b2b_summary.taxable_value, g1.b2b_summary.cgst, g1.b2b_summary.sgst, g1.b2b_summary.igst, g1.b2b_summary.total_tax, g1.b2b_summary.invoice_value],
+        ["B2C Supplies", g1.b2c_summary.document_count, g1.b2c_summary.taxable_value, g1.b2c_summary.cgst, g1.b2c_summary.sgst, g1.b2c_summary.igst, g1.b2c_summary.total_tax, g1.b2c_summary.invoice_value],
+        ["Sales Credit Notes", g1.credit_notes_summary.document_count, g1.credit_notes_summary.taxable_value, g1.credit_notes_summary.cgst, g1.credit_notes_summary.sgst, g1.credit_notes_summary.igst, g1.credit_notes_summary.total_tax, g1.credit_notes_summary.invoice_value],
+        ["Purchase Debit Notes (Ref)", g1.debit_notes_summary.document_count, g1.debit_notes_summary.taxable_value, g1.debit_notes_summary.cgst, g1.debit_notes_summary.sgst, g1.debit_notes_summary.igst, g1.debit_notes_summary.total_tax, g1.debit_notes_summary.invoice_value],
+        ["Net Outward Liability", g1.net_outward_summary.document_count, g1.net_outward_summary.taxable_value, g1.net_outward_summary.cgst, g1.net_outward_summary.sgst, g1.net_outward_summary.igst, g1.net_outward_summary.total_tax, g1.net_outward_summary.invoice_value],
+        [],
+        ["Document Type", "Doc No.", "Date", "Party Name", "GSTIN", "POS", "Supply Type", "Taxable", "CGST", "SGST", "IGST", "Total Tax", "Total Value"],
+    ]
+    for doc_row in (*g1.b2b_rows, *g1.b2c_rows, *g1.credit_note_rows, *g1.debit_note_rows):
+        gstr1_rows.append([
+            doc_row.document_type,
+            doc_row.document_number,
+            doc_row.document_date.isoformat(),
+            doc_row.party_name,
+            doc_row.party_gstin or "",
+            doc_row.place_of_supply or "",
+            doc_row.supply_type,
+            doc_row.taxable_value,
+            doc_row.cgst,
+            doc_row.sgst,
+            doc_row.igst,
+            doc_row.total_tax,
+            doc_row.document_value,
+        ])
+
+    gstr2b_rows: list[list[object]] = [
+        ["GSTR-2B Reconciliation", f"Matched: {g2b.matched_count}", f"Mismatched: {g2b.mismatched_count}", f"Missing in ERP: {g2b.missing_in_erp_count}", f"Missing in 2B: {g2b.missing_in_2b_count}"],
+        ["Source", "Supplier GSTIN", "Supplier Name", "Invoice No.", "Date", "Taxable", "Total Tax", "Match Status", "ITC Status", "ERP Bill", "Reasons / Notes"],
+    ]
+    for e in g2b.entries:
+        gstr2b_rows.append([
+            "GSTR-2B",
+            e.supplier_gstin,
+            e.supplier_name,
+            e.invoice_number,
+            e.invoice_date.isoformat(),
+            e.taxable_value,
+            e.total_tax,
+            e.match_status,
+            e.itc_claim_status,
+            e.matched_bill_number or "-",
+            "; ".join(e.mismatch_reasons),
+        ])
+    for mb in g2b.missing_in_2b_bills:
+        gstr2b_rows.append([
+            "ERP MISSING IN 2B",
+            mb.supplier_gstin or "-",
+            mb.supplier_name,
+            mb.supplier_invoice_number or mb.bill_number,
+            mb.bill_date.isoformat(),
+            mb.taxable_value,
+            mb.total_tax,
+            "MISSING_IN_2B",
+            "INELIGIBLE" if not mb.is_itc_eligible else "PENDING",
+            mb.bill_number,
+            "Not present in imported GSTR-2B file",
+        ])
+
+    recon_rows: list[list[object]] = [
+        ["GST Control & Register Reconciliation", m.tax_period],
+        ["Metric", "Amount (INR)"],
+        ["Sales Register Net Output Tax", rec.sales_register_tax],
+        ["Output GL (2310/2320/2330)", rec.output_gl_tax],
+        ["Output GL Variance", rec.sales_vs_gl_variance],
+        ["Books Eligible Input ITC", rec.purchase_eligible_itc_tax],
+        ["Purchase Return ITC Reversals", rec.purchase_itc_reversals],
+        ["GSTR-3B Net Eligible ITC", rec.gstr3b_net_itc],
+        ["Input GL (1310/1320/1330)", rec.input_gl_net_itc],
+        ["Input GL Variance", rec.purchase_vs_gl_variance],
+        ["GSTR-2B Validated Eligible ITC", rec.gstr2b_validated_eligible_tax],
+        ["Books vs Validated 2B Variance", rec.purchase_vs_validated_2b_variance],
+    ]
+
+    return build_xlsx_workbook([
+        ("GST Summary & 3B", summary_rows, {1, 5, 11}),
+        ("GSTR-1 Outward", gstr1_rows, {1, 2, 7, 9}),
+        ("GSTR-2B Recon", gstr2b_rows, {1, 2}),
+        ("Reconciliation", recon_rows, {1, 2}),
+    ])
+
+
+def build_gst_pdf(overview: GstComplianceOverviewResponse, shop: ShopSettings) -> bytes:
+    """Render clean multi-page A4 PDF GST preparation & reconciliation report (non-filing preparation draft)."""
+    m = overview.meta
+    g1 = overview.gstr1
+    g2b = overview.gstr2b
+    g3b = overview.gstr3b
+    rec = overview.reconciliation
+
+    pdf = _SimplePdfBuilder(footer_label=f"{shop.shop_name} | GST Preparation Draft ({m.tax_period})")
+    pdf.banner(
+        f"{shop.shop_name} - GST Compliance & Return Preparation",
+        f"GSTIN: {shop.gstin or 'N/A'} | Period: {m.tax_period} ({m.from_date.isoformat()} to {m.to_date.isoformat()}) | CA Review Draft",
+    )
+
+    pdf.section("1. GSTR-1 Outward Supplies Summary")
+    pdf.row([(40, "Category"), (170, "Docs"), (235, "Taxable"), (320, "CGST"), (395, "SGST"), (470, "IGST")], bold=True)
+    for lbl, blk in (
+        ("B2B Invoices", g1.b2b_summary),
+        ("B2C Invoices", g1.b2c_summary),
+        ("Sales Credit Notes", g1.credit_notes_summary),
+        ("Net Outward", g1.net_outward_summary),
+    ):
+        pdf.row([
+            (40, lbl),
+            (170, str(blk.document_count)),
+            (235, f"{blk.taxable_value:,.2f}"),
+            (320, f"{blk.cgst:,.2f}"),
+            (395, f"{blk.sgst:,.2f}"),
+            (470, f"{blk.igst:,.2f}"),
+        ], bold=(lbl == "Net Outward"))
+
+    pdf.section("2. GSTR-3B Liability & ITC Preparation")
+    pdf.row([(40, "Tax Head"), (130, "Output Tax"), (225, "Net Books ITC"), (325, "Validated 2B"), (425, "Net Payable"), (500, "Excess ITC")], bold=True)
+    for row in g3b.tax_head_table:
+        pdf.row([
+            (40, row.tax_head),
+            (130, f"{row.output_tax_liability:,.2f}"),
+            (225, f"{row.net_eligible_itc:,.2f}"),
+            (325, f"{row.validated_2b_eligible_itc:,.2f}"),
+            (425, f"{row.net_gst_payable:,.2f}"),
+            (500, f"{row.excess_itc_credit:,.2f}"),
+        ], bold=(row.tax_head == "TOTAL"))
+
+    pdf.section("3. GSTR-2B & Accounting Ledger Reconciliation")
+    pdf.row([(40, f"Matched: {g2b.matched_count} | Mismatched: {g2b.mismatched_count} | Missing ERP: {g2b.missing_in_erp_count} | Missing 2B: {g2b.missing_in_2b_count}")])
+    pdf.row([(40, "GL Account"), (230, "Register Net"), (330, "GL Net"), (430, "Variance"), (500, "Status")], bold=True)
+    for gr in g3b.gl_reconciliation:
+        pdf.row([
+            (40, f"{gr.account_code} {gr.account_name[:24]}"),
+            (230, f"{gr.register_net_amount:,.2f}"),
+            (330, f"{gr.gl_net_amount:,.2f}"),
+            (430, f"{gr.variance:,.2f}"),
+            (500, gr.status),
+        ])
+
+    if rec.warnings:
+        pdf.section("4. Compliance & Reconciliation Warnings")
+        for w in rec.warnings:
+            pdf.row([(40, w[:95])])
 
     return pdf.build()

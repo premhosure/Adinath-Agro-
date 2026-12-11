@@ -47,6 +47,7 @@ from app.services.auth import get_user_permissions, get_user_roles
 from app.services.billing import amount_to_indian_words
 from app.services.governance import validate_open_posting_date
 from app.services.idempotency import mark_idempotency_completed, reserve_idempotency_key
+from app.services.settings_validation import validate_transaction_posting_config
 
 _ZERO_Q2 = Decimal("0.00")
 _ZERO_Q3 = Decimal("0.000")
@@ -518,6 +519,11 @@ def _post_expense_internal(
 
     for item in exp.items:
         acc_id = item.category.account_id
+        if item.category is None or item.category.account is None or not item.category.account.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Cannot post expense: expense category maps to a missing or inactive GL account.",
+            )
         if item.is_itc_eligible and item.gst_amount > _ZERO_Q2:
             account_debits.append(
                 (acc_id, item.taxable_amount, f"{exp.expense_number}: {item.description}")
@@ -533,6 +539,14 @@ def _post_expense_internal(
                     f"{exp.expense_number}: {item.description} (incl. non-ITC GST)",
                 )
             )
+
+    validate_transaction_posting_config(
+        db,
+        operation="expense posting",
+        required_account_codes=("2120", "1310", "1320", "1330")
+        if (cgst_itc + sgst_itc + igst_itc) > _ZERO_Q2
+        else ("2120",),
+    )
 
     je = post_expense_recognition_journal(
         db,
@@ -607,6 +621,13 @@ def _record_expense_payment_internal(
             detail="Payment date cannot be earlier than expense date.",
         )
     validate_open_posting_date(db, payment_date)
+    validate_transaction_posting_config(
+        db,
+        operation="expense payment",
+        payment_mode=payment_mode,
+        bank_account_id=bank_account_id,
+        required_account_codes=("2120",),
+    )
 
     amt = _q2(amount)
     if amt <= _ZERO_Q2:

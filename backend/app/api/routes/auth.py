@@ -55,7 +55,17 @@ from app.services.messaging import get_provider_status
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-def _client_ip(request: Request) -> str | None:
+def _client_ip(request: Request, settings: Settings | None = None) -> str | None:
+    active = settings or get_settings()
+    if active.TRUST_PROXY_HEADERS:
+        xff = (request.headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            first_ip = xff.split(",")[0].strip()
+            if first_ip:
+                return first_ip[:64]
+        xri = (request.headers.get("x-real-ip") or "").strip()
+        if xri:
+            return xri[:64]
     return request.client.host if request.client else None
 
 
@@ -97,7 +107,7 @@ def setup_send_otp(
         db,
         payload=payload,
         settings=settings,
-        ip_address=_client_ip(request),
+        ip_address=_client_ip(request, settings),
     )
 
 
@@ -132,7 +142,7 @@ def initial_owner_setup(
         db,
         payload=payload,
         settings=settings,
-        ip_address=_client_ip(request),
+        ip_address=_client_ip(request, settings),
     )
 
 
@@ -154,7 +164,7 @@ def login(
         username_or_email=payload.username_or_email,
         password=payload.password,
         settings=settings,
-        ip_address=_client_ip(request),
+        ip_address=_client_ip(request, settings),
         user_agent=request.headers.get("user-agent"),
         remember_device=payload.remember_device,
     )
@@ -176,7 +186,7 @@ def login_verify_totp(
         db,
         payload=payload,
         settings=settings,
-        ip_address=_client_ip(request),
+        ip_address=_client_ip(request, settings),
         user_agent=request.headers.get("user-agent"),
     )
 
@@ -198,7 +208,7 @@ def refresh_token(
         db,
         raw_refresh_token=payload.refresh_token,
         settings=settings,
-        ip_address=_client_ip(request),
+        ip_address=_client_ip(request, settings),
     )
 
 
@@ -257,7 +267,7 @@ def forgot_password_request_otp(
         db,
         payload=payload,
         settings=settings,
-        ip_address=_client_ip(request),
+        ip_address=_client_ip(request, settings),
     )
 
 
@@ -277,7 +287,7 @@ def forgot_password_verify_otp(
         db,
         payload=payload,
         settings=settings,
-        ip_address=_client_ip(request),
+        ip_address=_client_ip(request, settings),
     )
 
 
@@ -296,7 +306,7 @@ def forgot_password_reset(
         db,
         payload=payload,
         settings=settings,
-        ip_address=_client_ip(request),
+        ip_address=_client_ip(request, settings),
     )
     return {"message": "Password reset successfully. All prior sessions have been signed out."}
 
@@ -336,7 +346,7 @@ def invitation_request_otp(
         invite_token=payload.invite_token,
         channel=payload.channel,
         settings=settings,
-        ip_address=_client_ip(request),
+        ip_address=_client_ip(request, settings),
     )
 
 
@@ -375,5 +385,5 @@ def invitation_accept(
         db,
         payload=payload,
         settings=settings,
-        ip_address=_client_ip(request),
+        ip_address=_client_ip(request, settings),
     )

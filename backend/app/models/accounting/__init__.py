@@ -8,6 +8,7 @@ from app.models.accounting.cash_bank import (
     BankStatementLine,
     DailyCashClosing,
 )
+from app.models.accounting.gstr2b import Gstr2bEntry, Gstr2bImport
 from app.models.accounting.journal import JournalEntry, JournalEntryLine
 from app.models.accounting.petty_cash import PettyCashFund, PettyCashTransaction
 
@@ -19,6 +20,8 @@ __all__ = [
     "BankStatementLine",
     "BankTransaction",
     "DailyCashClosing",
+    "Gstr2bEntry",
+    "Gstr2bImport",
     "JournalEntry",
     "JournalEntryLine",
     "PettyCashFund",

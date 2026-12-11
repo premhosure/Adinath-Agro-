@@ -6,16 +6,16 @@ Never logs OTP digits, invitation secrets, API keys, or SMTP credentials.
 
 from dataclasses import dataclass
 from email.message import EmailMessage
-import logging
 import smtplib
 import ssl
 
 import httpx
 
 from app.core.config import Settings
+from app.core.logging import get_logger
 from app.core.security import mask_email, mask_phone
 
-logger = logging.getLogger("adinath.messaging")
+logger = get_logger("messaging")
 
 
 class ProviderDeliveryError(Exception):
@@ -230,6 +230,17 @@ def send_email_message(
             mask_email(to_email),
         )
 
+    logger.error(
+        "email_delivery_failed",
+        extra={
+            "extra_fields": {
+                "provider": provider,
+                "purpose": purpose_label,
+                "recipient": mask_email(to_email),
+                "error_type": type(last_exc).__name__ if last_exc else "UnknownError",
+            }
+        },
+    )
     raise ProviderDeliveryError(
         f"Failed to deliver verification email via {provider}. Please verify provider settings.",
         status_code=502,
@@ -366,6 +377,17 @@ def send_sms_otp_message(
                 mask_phone(phone_e164),
             )
 
+    logger.error(
+        "sms_delivery_failed",
+        extra={
+            "extra_fields": {
+                "provider": provider,
+                "purpose": purpose_label,
+                "recipient": mask_phone(phone_e164),
+                "error_type": type(last_exc).__name__ if last_exc else "UnknownError",
+            }
+        },
+    )
     raise ProviderDeliveryError(
         f"Failed to deliver SMS OTP via {provider}. Please verify SMS gateway settings.",
         status_code=502,

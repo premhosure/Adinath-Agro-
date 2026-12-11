@@ -48,6 +48,32 @@ export function hasAuthPermission(user, permKey) {
   return (user.permissions || []).includes(permKey);
 }
 
+export function canAccessSystemHealth(user) {
+  if (!user) return false;
+  const roles = (user.roles || []).map((r) => String(r).toLowerCase());
+  if (roles.includes("owner")) return true;
+  if (!roles.includes("admin")) return false;
+  return hasAuthPermission(user, "settings:manage");
+}
+
+export function getSystemHealthStatusBadge(status) {
+  const s = String(status || "");
+  if (s === "Operational") return "badge-success";
+  if (s === "Warning") return "badge-warn";
+  if (s === "Unavailable") return "badge-danger";
+  if (s === "Not Configured") return "badge-neutral";
+  return "badge-neutral";
+}
+
+export function getSettingsValidationBadge(status) {
+  const s = String(status || "");
+  if (s === "Valid") return "badge-success";
+  if (s === "Missing") return "badge-warn";
+  if (s === "Requires verification") return "badge-warn";
+  if (s === "Invalid") return "badge-danger";
+  return "badge-neutral";
+}
+
 export function formatRoleLabel(roleName) {
   const map = {
     owner: "Owner",

@@ -128,6 +128,15 @@ class Settings(BaseSettings):
     DB_POOL_RECYCLE: int = 300
     DB_PREPARED_STATEMENTS: bool = True
 
+    # Deployment Security & Observability Controls
+    EXPOSE_API_DOCS: bool | None = None
+    ENABLE_SECURITY_HEADERS: bool = True
+    ENABLE_HSTS: bool | None = None
+    HSTS_MAX_AGE_SECONDS: int = 31536000
+    TRUST_PROXY_HEADERS: bool = False
+    LOG_FORMAT: Literal["text", "json"] = "text"
+    ENFORCE_PRODUCTION_READINESS: bool = True
+
     # Database Backup & Recovery configuration
     BACKUP_DIR: str = str(BACKEND_DIR.parent / "backups")
     BACKUP_ENCRYPTION_KEY: str | None = None
@@ -179,6 +188,25 @@ class Settings(BaseSettings):
     def is_production(self) -> bool:
         """Return True when running in production mode."""
         return self.APP_ENV == "production"
+
+    @property
+    def docs_enabled(self) -> bool:
+        """Disable interactive OpenAPI/Swagger UI outside local dev unless explicitly enabled."""
+        if self.EXPOSE_API_DOCS is not None:
+            return bool(self.EXPOSE_API_DOCS)
+        return self.is_local or self.DEBUG
+
+    @property
+    def hsts_enabled(self) -> bool:
+        """Enable HSTS response header in staging/production unless explicitly disabled."""
+        if self.ENABLE_HSTS is not None:
+            return bool(self.ENABLE_HSTS)
+        return self.is_staging or self.is_production
+
+    @property
+    def effective_cors_origins(self) -> list[str]:
+        """Return normalized CORS origin list without trailing slashes."""
+        return [o.strip().rstrip("/") for o in self.CORS_ORIGINS if o and o.strip()]
 
     def _effective_sslmode(self, host: str | None) -> str | None:
         """Return explicit sslmode or default to 'require' for non-local staging/prod hosts."""

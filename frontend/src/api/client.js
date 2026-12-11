@@ -88,6 +88,7 @@ function cleanParams(params) {
 
 export const apiClient = axios.create({
   baseURL: API_BASE_URL || undefined,
+  timeout: 30000,
   headers: {
     Accept: "application/json",
   },
@@ -191,7 +192,8 @@ apiClient.interceptors.response.use(
 );
 
 export async function apiRequest(path, options = {}) {
-  const { method = "GET", body, params, headers, auth = true, retryOn401 = true } = options;
+  const { method = "GET", body, params, headers, auth = true, retryOn401 = true, timeout } = options;
+  const effectiveTimeout = timeout ?? (body instanceof FormData ? 120000 : 30000);
   const response = await apiClient.request({
     url: path,
     method,
@@ -200,6 +202,7 @@ export async function apiRequest(path, options = {}) {
     headers,
     skipAuth: !auth,
     retryOn401,
+    timeout: effectiveTimeout,
   });
   return response.status === 204 ? null : response.data;
 }
@@ -212,6 +215,7 @@ export async function apiDownload(path, options = {}) {
       method: "GET",
       params: cleanParams(params),
       responseType: "blob",
+      timeout: 120000,
     });
     const disp = response.headers?.["content-disposition"] || "";
     const match = /filename="?([^";]+)"?/i.exec(disp);
