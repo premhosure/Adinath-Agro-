@@ -86,6 +86,7 @@ PERMISSION_SPECS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("accounting", "reverse", "Reverse posted journal entries", ("owner", "admin", "accountant")),
     ("reports", "view", "View financial and inventory reports", ("owner", "admin", "manager", "accountant")),
     ("settings", "manage", "Manage ERP configuration and accounts", ("owner", "admin")),
+    ("audit", "view", "View global immutable audit logs and event details", ("owner", "admin")),
     ("fiscal", "view", "View financial years, accounting periods, and closing status", ("owner", "admin", "manager", "accountant")),
     ("fiscal", "manage", "Create and activate financial years and generate monthly periods", ("owner", "admin")),
     ("fiscal", "close", "Validate and close accounting periods and perform year-end closing", ("owner", "admin", "accountant")),

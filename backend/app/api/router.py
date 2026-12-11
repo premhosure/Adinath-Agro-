@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from app.api.routes.accounting import router as accounting_router
 from app.api.routes.account import router as account_router
+from app.api.routes.audit import router as audit_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.backups import router as backups_router
 from app.api.routes.billing import router as billing_router
@@ -36,3 +37,4 @@ api_router.include_router(ledgers_router)
 api_router.include_router(cash_bank_router)
 api_router.include_router(backups_router)
 api_router.include_router(fiscal_router)
+api_router.include_router(audit_router)

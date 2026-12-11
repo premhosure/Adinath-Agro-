@@ -5,9 +5,11 @@ import { apiRequest } from "../api/client";
 import ConfirmDialog from "../components/ConfirmDialog";
 import DataTable from "../components/DataTable";
 import BackupRecoveryPanel from "../components/settings/BackupRecoveryPanel";
+import AuditLogsPanel from "../components/settings/AuditLogsPanel";
 import FiscalPeriodsPanel from "../components/settings/FiscalPeriodsPanel";
 import UserManagementPanel from "../components/users/UserManagementPanel";
 import { useAuth } from "../context/AuthContext";
+import { canAccessAuditLogs } from "../utils/auditHelpers";
 import { hasAuthPermission } from "../utils/authHelpers";
 import { formatPrice } from "../utils/formatters";
 
@@ -19,8 +21,9 @@ export default function SettingsPage() {
   const canViewBackup = hasAuthPermission(user, "backup:view");
   const canManageBackup = hasAuthPermission(user, "backup:manage");
   const canViewFiscal = hasAuthPermission(user, "fiscal:view");
+  const canViewAudit = canAccessAuditLogs(user);
   const initialTab = searchParams.get("tab");
-  const validTabs = new Set(["accounts", "shop", "journals", "bank", "petty", "users", "fiscal", "backup"]);
+  const validTabs = new Set(["accounts", "shop", "journals", "bank", "petty", "users", "fiscal", "backup", "audit"]);
   const [tab, setTab] = useState(validTabs.has(initialTab) ? initialTab : "accounts");
   const [error, setError] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
@@ -471,6 +474,18 @@ export default function SettingsPage() {
             Backup &amp; Recovery
           </button>
         )}
+        {canViewAudit && (
+          <button
+            type="button"
+            className={`tab-btn${tab === "audit" ? " active" : ""}`}
+            onClick={() => {
+              setTab("audit");
+              setSearchParams({ tab: "audit" }, { replace: true });
+            }}
+          >
+            Audit Logs
+          </button>
+        )}
       </div>
 
       {error && (
@@ -491,6 +506,8 @@ export default function SettingsPage() {
       {tab === "fiscal" && canViewFiscal && <FiscalPeriodsPanel />}
 
       {tab === "backup" && canViewBackup && <BackupRecoveryPanel canManage={canManageBackup} />}
+
+      {tab === "audit" && canViewAudit && <AuditLogsPanel />}
 
       {tab === "shop" && (
         <div className="card">

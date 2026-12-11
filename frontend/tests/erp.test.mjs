@@ -45,6 +45,12 @@ import {
   getFiscalStatusBadge,
   validateFiscalYearForm,
 } from "../src/utils/fiscalHelpers.js";
+import {
+  buildAuditQueryParams,
+  canAccessAuditLogs,
+  formatAuditSnapshot,
+  getAuditStatusBadge,
+} from "../src/utils/auditHelpers.js";
 
 test("formatCurrency, formatPrice, and formatQuantity format INR values safely", () => {
   assert.equal(formatPrice(1234.5), "1,234.50");
@@ -372,4 +378,37 @@ test("fiscalHelpers compute Indian FY presets, validation, badges, and audit act
     null
   );
   assert.equal(formatFiscalAuditAction("ACCOUNTING_PERIOD_REOPENED"), "Accounting Period Reopened");
+});
+
+test("auditHelpers enforce owner/admin RBAC, status badges, snapshots, and query params", () => {
+  assert.equal(canAccessAuditLogs({ roles: ["owner"], permissions: [] }), true);
+  assert.equal(canAccessAuditLogs({ roles: ["admin"], permissions: ["audit:view"] }), true);
+  assert.equal(canAccessAuditLogs({ roles: ["admin"], permissions: ["users:view"] }), false);
+  assert.equal(canAccessAuditLogs({ roles: ["manager"], permissions: ["audit:view"] }), false);
+  assert.equal(canAccessAuditLogs(null), false);
+
+  assert.equal(getAuditStatusBadge("SUCCESS"), "badge-success");
+  assert.equal(getAuditStatusBadge("WARNING"), "badge-warn");
+  assert.equal(getAuditStatusBadge("FAILED"), "badge-danger");
+
+  assert.deepEqual(
+    buildAuditQueryParams({
+      page: 2,
+      pageSize: 50,
+      sortBy: "action",
+      sortDir: "asc",
+      module: "AUTHENTICATION",
+      search: "  LOGIN  ",
+    }),
+    {
+      page: 2,
+      page_size: 50,
+      sort_by: "action",
+      sort_dir: "asc",
+      module: "AUTHENTICATION",
+      search: "LOGIN",
+    }
+  );
+  assert.equal(formatAuditSnapshot(null), "No snapshot recorded");
+  assert.match(formatAuditSnapshot({ entry_number: "JE-0001" }), /JE-0001/);
 });
