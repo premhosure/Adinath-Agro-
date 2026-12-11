@@ -17,6 +17,7 @@ from app.schemas.ledger import (
     SupplierLedgerOverviewResponse,
     SupplierStatementResponse,
 )
+from app.schemas.balance_sheet import BalanceSheetResponse
 from app.schemas.cash_bank import (
     BankBookResponse,
     BankReconciliationStatementResponse,
@@ -1295,4 +1296,98 @@ def build_payment_summary_pdf(ps: PaymentSummaryResponse, shop: ShopSettings) ->
             (395, f"{m.customer_receipts:,.2f}"),
             (480, f"{m.bank_transfers:,.2f}"),
         ])
+    return pdf.build()
+
+
+def build_balance_sheet_excel(bs: BalanceSheetResponse, shop: ShopSettings) -> bytes:
+    """Export structured Balance Sheet (Summary, Account Detail, and Reconciliations) to XLSX."""
+    summary_rows: list[list[object]] = [
+        [shop.shop_name, "Balance Sheet Report"],
+        ["As of Date", bs.as_of_date.isoformat(), "Financial Year", bs.fiscal_year_label],
+        ["Section / Group", "Account Code", "Particulars", "Amount (INR)", "Note"],
+    ]
+    bold_summary = {1, 3}
+
+    for section in (bs.assets, bs.liabilities, bs.equity):
+        summary_rows.append([section.title.upper(), "", "", "", ""])
+        bold_summary.add(len(summary_rows))
+        for grp in section.groups:
+            summary_rows.append([f"  {grp.label}", "", "Group Subtotal", grp.total, ""])
+            bold_summary.add(len(summary_rows))
+            for acc in grp.accounts:
+                summary_rows.append([f"    {grp.label}", acc.account_code, acc.account_name, acc.balance, acc.note or ""])
+        summary_rows.append([f"TOTAL {section.title.upper()}", "", "", section.total, ""])
+        bold_summary.add(len(summary_rows))
+        summary_rows.append([])
+
+    summary_rows.append(["GRAND TOTAL CHECK", "", "Total Assets", bs.total_assets, ""])
+    bold_summary.add(len(summary_rows))
+    summary_rows.append(["GRAND TOTAL CHECK", "", "Total Liabilities + Owner's Equity", bs.total_liabilities_and_equity, ""])
+    bold_summary.add(len(summary_rows))
+    summary_rows.append(["EQUATION DIFFERENCE", "", "Assets - (Liabilities + Equity)", bs.balance_difference, "Balanced" if bs.is_balanced else "Imbalance Detected"])
+    bold_summary.add(len(summary_rows))
+
+    recon_rows: list[list[object]] = [
+        [shop.shop_name, "Balance Sheet & Subledger Reconciliation"],
+        ["As of Date", bs.as_of_date.isoformat(), "Trial Balance DR", bs.trial_balance_debit, "Trial Balance CR", bs.trial_balance_credit],
+        [],
+        ["Reconciliation Check", "GL Balance (INR)", "Subledger Balance (INR)", "Variance (INR)", "Status", "Notes"],
+    ]
+    for r in bs.reconciliations:
+        recon_rows.append([
+            r.label,
+            r.gl_balance,
+            r.subledger_balance if r.subledger_balance is not None else "N/A",
+            r.variance,
+            r.status,
+            r.note,
+        ])
+    if bs.discrepancies:
+        recon_rows.extend([[], ["Discrepancy Warnings"]])
+        for warn in bs.discrepancies:
+            recon_rows.append([warn])
+
+    return build_xlsx_workbook([
+        ("Balance Sheet", summary_rows, bold_summary),
+        ("Reconciliations", recon_rows, {1, 4}),
+    ])
+
+
+def build_balance_sheet_pdf(bs: BalanceSheetResponse, shop: ShopSettings) -> bytes:
+    """Render clean multi-page A4 PDF Balance Sheet statement."""
+    pdf = _SimplePdfBuilder(footer_label=f"{shop.shop_name} | Balance Sheet as of {bs.as_of_date.isoformat()}")
+    pdf.banner(
+        f"{shop.shop_name} - Balance Sheet",
+        f"As of: {bs.as_of_date.isoformat()} | {bs.fiscal_year_label} | {'Balanced' if bs.is_balanced else 'Variance Detected'}",
+    )
+
+    for section in (bs.assets, bs.liabilities, bs.equity):
+        pdf.section(section.title)
+        pdf.row([(40, "Group / Account"), (160, "Code"), (455, "Amount (Rs.)")], bold=True)
+        for grp in section.groups:
+            pdf.row([(40, grp.label), (160, ""), (455, f"{grp.total:,.2f}")], bold=True)
+            for acc in grp.accounts:
+                pdf.row([(52, acc.account_name[:42]), (160, acc.account_code), (455, f"{acc.balance:,.2f}")])
+        pdf.row([(40, f"Total {section.title}"), (160, ""), (455, f"{section.total:,.2f}")], bold=True)
+
+    pdf.section("Balance Sheet Equation & Reconciliation")
+    pdf.row([(40, "Total Assets"), (455, f"{bs.total_assets:,.2f}")], bold=True)
+    pdf.row([(40, "Total Liabilities + Owner's Equity"), (455, f"{bs.total_liabilities_and_equity:,.2f}")], bold=True)
+    pdf.row([(40, "Balance Difference"), (455, f"{bs.balance_difference:,.2f}")], bold=True)
+    pdf.row([(40, "Trial Balance (Debit vs Credit)"), (250, f"DR {bs.trial_balance_debit:,.2f}"), (455, f"CR {bs.trial_balance_credit:,.2f}")])
+
+    for r in bs.reconciliations:
+        sub_txt = f"{r.subledger_balance:,.2f}" if r.subledger_balance is not None else "N/A"
+        pdf.row([
+            (40, r.label[:38]),
+            (270, f"GL {r.gl_balance:,.2f}"),
+            (375, f"Sub {sub_txt}"),
+            (485, r.status),
+        ])
+
+    if bs.discrepancies:
+        pdf.section("Accounting Discrepancy Warnings")
+        for warn in bs.discrepancies:
+            pdf.row([(40, warn[:95])])
+
     return pdf.build()

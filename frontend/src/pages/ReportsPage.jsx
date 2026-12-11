@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { AlertCircle, RefreshCw } from "lucide-react";
 import { apiRequest } from "../api/client";
 import DataTable from "../components/DataTable";
+import BalanceSheetPanel from "../components/reports/BalanceSheetPanel";
 import CustomerLedgerPanel from "../components/ledgers/CustomerLedgerPanel";
 import SupplierLedgerPanel from "../components/ledgers/SupplierLedgerPanel";
 import CashBankWorkspace from "../components/cash_bank/CashBankWorkspace";
@@ -13,6 +14,7 @@ export default function ReportsPage() {
   const initialTab = searchParams.get("tab");
   const validTabs = new Set([
     "trial_balance",
+    "balance_sheet",
     "inventory_val",
     "grn_register",
     "customer_ledger",
@@ -89,6 +91,13 @@ export default function ReportsPage() {
         </button>
         <button
           type="button"
+          className={`tab-btn${tab === "balance_sheet" ? " active" : ""}`}
+          onClick={() => handleSelectTab("balance_sheet")}
+        >
+          Balance Sheet
+        </button>
+        <button
+          type="button"
           className={`tab-btn${tab === "customer_ledger" ? " active" : ""}`}
           onClick={() => handleSelectTab("customer_ledger")}
         >
@@ -136,6 +145,8 @@ export default function ReportsPage() {
       {tab === "supplier_ledger" && <SupplierLedgerPanel />}
 
       {tab === "cash_bank" && <CashBankWorkspace />}
+
+      {tab === "balance_sheet" && <BalanceSheetPanel />}
 
       {tab === "trial_balance" && (
         <div className="card">

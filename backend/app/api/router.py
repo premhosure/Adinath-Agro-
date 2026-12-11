@@ -17,6 +17,7 @@ from app.api.routes.insights import router as insights_router
 from app.api.routes.inventory import router as inventory_router
 from app.api.routes.ledgers import router as ledgers_router
 from app.api.routes.purchasing import router as purchasing_router
+from app.api.routes.reports import router as reports_router
 from app.api.routes.sales_returns import router as sales_returns_router
 from app.api.routes.users import router as users_router
 
@@ -38,3 +39,4 @@ api_router.include_router(cash_bank_router)
 api_router.include_router(backups_router)
 api_router.include_router(fiscal_router)
 api_router.include_router(audit_router)
+api_router.include_router(reports_router)
